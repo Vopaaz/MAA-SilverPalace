@@ -1,0 +1,41 @@
+{
+    "interface_version": 2,
+    "name": "MAA-SilverPalace",
+    "version": "v0.1.0",
+    "description": "白银之城 · 国服 PC 端助手",
+    "controller": [
+        {
+            "name": "Win32",
+            "label": "白银之城（国服 PC）",
+            "type": "Win32",
+            "permission_required": true,
+            "display_short_side": 720,
+            "win32": {
+                "deferred_binding": true,
+                "screencap": "FramePool",
+                "mouse": "SendMessageWithCursorPos",
+                "keyboard": "PostMessage"
+            }
+        }
+    ],
+    "resource": [
+        {
+            "name": "CN",
+            "label": "国服",
+            "path": ["./resource"]
+        }
+    ],
+    "agent": {
+        "child_exec": "../.venv/Scripts/python.exe",
+        "child_args": ["-I", "-X", "utf8", "-u", "../agent/main.py"]
+    },
+    "group": [
+        { "name": "Core", "label": "核心基础" }
+    ],
+    "task": [],
+    "import": [
+        "tasks/StartGame.json",
+        "tasks/CloseGame.json",
+        "tasks/preset/Core.json"
+    ]
+}

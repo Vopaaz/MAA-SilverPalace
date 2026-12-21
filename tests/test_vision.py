@@ -1,0 +1,78 @@
+import unittest
+from unittest.mock import Mock
+
+import numpy as np
+from maa.context import Context
+from maa.define import OCRResult, Rect
+
+from silverpalace.vision import CaptureError, Screen, find_text
+from silverpalace.windows import Window
+
+
+class ScreenBindingTest(unittest.TestCase):
+    def setUp(self):
+        self.window = Mock(spec=Window, handle=123)
+        self.window.binding_selector.return_value = {"class_regex": "^UnrealWindow$", "window_regex": "^SilverPalace  $"}
+        self.context = Mock(spec=Context)
+        self.controller = self.context.tasker.controller
+        self.controller.info = {"hwnd": 123}
+
+    def test_refuses_unbound_controller(self):
+        self.context.run_action_direct.return_value.success = False
+        with self.assertRaises(CaptureError):
+            Screen(self.window, self.context)
+        self.controller.post_click.assert_not_called()
+
+    def test_refuses_another_window_even_if_binding_succeeded(self):
+        self.controller.info = {"hwnd": 99}
+        with self.assertRaises(RuntimeError):
+            Screen(self.window, self.context)
+        self.controller.post_screencap.assert_not_called()
+
+    def test_rechecks_the_bound_handle_before_each_capture_and_click(self):
+        screen = Screen(self.window, self.context)
+        self.controller.info = {"hwnd": 456}
+        with self.assertRaises(RuntimeError):
+            screen.capture()
+        with self.assertRaises(RuntimeError):
+            screen.click((640, 506))
+        self.controller.post_screencap.assert_not_called()
+        self.controller.post_click.assert_not_called()
+
+    def test_click_failure_is_reported(self):
+        screen = Screen(self.window, self.context)
+        self.controller.post_click.return_value.wait.return_value.succeeded = False
+        with self.assertRaises(RuntimeError):
+            screen.click((640, 506))
+        self.controller.post_click.assert_called_once_with(640, 506)
+
+
+def result(text: str, score: float = 0.99) -> OCRResult:
+    return OCRResult(Rect(480, 481, 320, 50), score, text)
+
+
+class RecognitionTest(unittest.TestCase):
+    def setUp(self):
+        self.screen = Mock(spec=Screen)
+        self.image = np.zeros((720, 1280, 3), dtype=np.uint8)
+
+    def test_title_requires_matching_exit_control(self):
+        self.screen.read.side_effect = [[result("CLICK TO START")], []]
+        self.assertIsNone(Screen.find_start_button(self.screen, self.image))
+
+    def test_keyboard_and_controller_prompts(self):
+        for text in ("CLICKTO START", "CLICK TO START", "APRESSTOSTART", "PRESS TO START"):
+            with self.subTest(text=text):
+                title_reads = 2 if "PRESS" in text else 1
+                self.screen.read.side_effect = [[result(text)]] * title_reads + [[result("退出")]]
+                self.assertEqual(Screen.find_start_button(self.screen, self.image), (640, 506))
+
+    def test_unrelated_or_uncertain_results_are_not_actionable(self):
+        results = [result("开始游戏", 0.45), result("重新开始游戏"), result("游戏更新")]
+        self.assertIsNone(find_text(results, "开始游戏"))
+
+    def test_world_requires_wheel_label_with_optional_keyboard_hint(self):
+        for text, expected in (("功能轮盘Tab", True), ("功能轮盘", True), ("冲刺Shift", False), ("98%", False)):
+            with self.subTest(text=text):
+                self.screen.read.return_value = [result(text)]
+                self.assertEqual(Screen.in_world(self.screen, self.image), expected)

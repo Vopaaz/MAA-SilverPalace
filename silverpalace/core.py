@@ -1,0 +1,186 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+from time import monotonic, sleep
+
+from maa.context import Context
+
+from .display import set_fullscreen
+from .installation import Installation
+from .vision import CaptureError, Point, Screen
+from .windows import (
+    RECOGNITION_SIZE,
+    TARGET_SIZE,
+    ProcessQueryError,
+    Window,
+    find_window,
+    game_running,
+    start_launcher,
+)
+
+
+@dataclass
+class GameSession:
+    install: Installation
+    context: Context
+    report: Callable[[str], None]
+
+    def wait(self, seconds: float = 0) -> None:
+        deadline = monotonic() + seconds
+        while not self.context.tasker.stopping:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                return
+            sleep(min(remaining, 0.2))
+        raise InterruptedError("任务已停止")
+
+    def start(self) -> None:
+        self.wait()
+        if not game_running(self.install):
+            self.launch_from_button()
+        self.report("正在连接游戏窗口")
+        game = self.wait_for_window(150)
+        if not game:
+            raise TimeoutError("未找到游戏窗口，请检查启动器是否提示更新或登录。")
+        self.enter_world(game)
+
+    def launch_from_button(self) -> None:
+        if not find_window(self.install, launcher=True):
+            self.report("正在打开国服启动器")
+            start_launcher(self.install)
+        self.report("等待启动器显示「开始游戏」")
+        deadline = monotonic() + 120
+        screen = None
+        while monotonic() < deadline:
+            self.wait(0.7)
+            if game_running(self.install):
+                return
+            launcher = find_window(self.install, launcher=True)
+            if not launcher:
+                continue
+            try:
+                if not screen or screen.window != launcher:
+                    screen = Screen(launcher, self.context)
+                point = screen.find_launch_button()
+            except CaptureError:
+                screen = None
+                continue
+            if point:
+                self.wait()
+                if not game_running(self.install):
+                    screen.click(point)
+                    self.report("已点击「开始游戏」")
+                return
+        raise TimeoutError("未识别到「开始游戏」，请先在官方启动器中完成更新。")
+
+    def wait_for_window(self, timeout: float) -> Window | None:
+        deadline = monotonic() + timeout
+        while monotonic() < deadline:
+            self.wait()
+            window = find_window(self.install)
+            if window:
+                return window
+            self.wait(0.5)
+        return None
+
+    def connect_game(self, game: Window) -> Screen:
+        game.restore()
+        for attempt in range(5):
+            self.wait()
+            if game.client_size() != TARGET_SIZE:
+                game.resize_game()
+                self.wait(1)
+            if game.client_size() == TARGET_SIZE:
+                try:
+                    screen = Screen(game, self.context)
+                    if screen.capture().shape[:2] == RECOGNITION_SIZE[::-1]:
+                        self.report("已连接游戏，客户区为 1920 × 1080")
+                        return screen
+                except CaptureError:
+                    if attempt == 4:
+                        raise
+            self.wait(0.5)
+        raise RuntimeError("无法将游戏客户区调整到 1920 × 1080，已停止操作。")
+
+    def enter_world(self, game: Window) -> None:
+        screen = self.connect_game(game)
+        self.report("等待标题界面或主世界")
+        deadline = monotonic() + 600
+        clicks = 0
+        world_frames = 0
+        while monotonic() < deadline:
+            self.wait(0.8)
+            try:
+                image = screen.capture() if game.client_size() == TARGET_SIZE else None
+            except CaptureError:
+                image = None
+            if image is None or image.shape[:2] != RECOGNITION_SIZE[::-1]:
+                screen = self.connect_game(game)
+                world_frames = 0
+                continue
+            if screen.in_world(image):
+                world_frames += 1
+                if world_frames >= 2:
+                    self.report("已确认进入主世界")
+                    return
+                continue
+            world_frames = 0
+            point = screen.find_start_button(image)
+            if point and self.click_start(screen, point, clicks):
+                clicks += 1
+        raise TimeoutError("等待主世界超时，请检查是否有登录、更新或其他提示。")
+
+    def click_start(self, screen: Screen, point: Point, clicks: int) -> bool:
+        if clicks >= 3:
+            raise RuntimeError("点击后仍停留在标题界面，请检查权限和游戏登录状态。")
+        self.wait()
+        if not screen.window.hover_title_button(point):
+            self.report("等待白银之城窗口处于前台，请保持标题页可见")
+            self.wait(4)
+            return False
+        self.wait(0.4)
+        if screen.window.client_size() != TARGET_SIZE:
+            return False
+        try:
+            image = screen.capture()
+        except CaptureError:
+            return False
+        if image.shape[:2] != RECOGNITION_SIZE[::-1]:
+            return False
+        confirmed = screen.find_start_button(image)
+        if not confirmed:
+            return False
+        self.wait()
+        screen.click(confirmed)
+        self.report("已点击标题页开始按钮，等待进入主世界")
+        self.wait(4)
+        return True
+
+    def close(self, fullscreen: bool) -> None:
+        self.wait()
+        if game_running(self.install):
+            game = self.wait_for_window(20)
+            if game:
+                self.wait()
+                game.request_close()
+                self.report("已请求游戏正常退出")
+            self.wait_for_exit()
+        else:
+            self.report("游戏未运行")
+        self.wait()
+        if fullscreen:
+            if game_running(self.install):
+                raise RuntimeError("游戏仍在运行，已跳过全屏设置。")
+            set_fullscreen(self.install.settings)
+            self.report("已设为全屏，下次启动游戏时生效")
+
+    def wait_for_exit(self) -> None:
+        deadline = monotonic() + 45
+        while monotonic() < deadline:
+            try:
+                if not game_running(self.install):
+                    self.report("游戏已退出")
+                    return
+            except ProcessQueryError:
+                pass
+            self.wait(0.5)
+        raise TimeoutError("未能确认游戏退出，请检查游戏窗口和运行权限。未修改显示设置。")

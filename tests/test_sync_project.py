@@ -1,0 +1,114 @@
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from scripts.sync_project import sync_project
+
+
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+
+
+class SyncProjectTest(unittest.TestCase):
+    def setUp(self):
+        self.runtime = Path(self.enterContext(TemporaryDirectory())) / "runtime"
+        sync_project(ASSETS, self.runtime)
+        self.config = self.runtime / "config/mxu-MAA-SilverPalace.json"
+
+    def test_first_sync_copies_project_and_disables_unattended_features(self):
+        for source in ASSETS.rglob("*.json"):
+            with self.subTest(source=source.name):
+                destination = self.runtime / source.relative_to(ASSETS)
+                self.assertEqual(destination.read_bytes(), source.read_bytes())
+        settings = json.loads(self.config.read_bytes())["settings"]
+        for key in ("autoRunOnLaunch", "webServerEnabled", "allowLanAccess", "scheduledUpdateCheckEnabled"):
+            self.assertIs(settings[key], False)
+
+    def test_resync_refreshes_tasks_without_overwriting_user_configuration(self):
+        custom = '{"instances":[{"name":"我的配置"}], "settings":{"theme":"dark"}}\r\n'.encode()
+        self.config.write_bytes(custom)
+        task = Path("tasks/StartGame.json")
+        (self.runtime / task).write_bytes(b"{}")
+        sync_project(ASSETS, self.runtime)
+        self.assertEqual(self.config.read_bytes(), custom)
+        self.assertEqual((self.runtime / task).read_bytes(), (ASSETS / task).read_bytes())
+
+    def test_rejects_malformed_json_before_replacing_the_destination(self):
+        assets = self.runtime.parent / "invalid"
+        assets.mkdir()
+        (assets / "interface.json").write_bytes(b"{")
+        with self.assertRaises(json.JSONDecodeError):
+            sync_project(assets, self.runtime)
+        self.assertEqual((self.runtime / "interface.json").read_bytes(), (ASSETS / "interface.json").read_bytes())
+
+
+class CoreProjectBindingsTest(unittest.TestCase):
+    def setUp(self):
+        runtime = Path(self.enterContext(TemporaryDirectory())) / "runtime"
+        sync_project(ASSETS, runtime)
+        self.interface = json.loads((runtime / "interface.json").read_bytes())
+        imports = [json.loads((runtime / path).read_bytes()) for path in self.interface["import"]]
+        parts = [self.interface, *imports]
+        self.tasks = [task for part in parts for task in part.get("task", [])]
+        self.presets = [preset for part in parts for preset in part.get("preset", [])]
+        self.options = {key: value for part in parts for key, value in part.get("option", {}).items()}
+        (resource,) = self.interface["resource"]
+        self.pipeline = json.loads((runtime / resource["path"][0] / "pipeline/Core.json").read_bytes())
+
+    def test_agent_uses_the_project_interpreter_and_entrypoint(self):
+        agent = self.interface["agent"]
+        self.assertEqual(Path(agent["child_exec"]), Path("../.venv/Scripts/python.exe"))
+        entry = (ASSETS / agent["child_args"][-1]).resolve()
+        self.assertEqual(entry, ASSETS.parent / "agent/main.py")
+        self.assertTrue(entry.is_file())
+
+    def test_win32_controller_can_connect_before_a_game_window_exists(self):
+        self.assertEqual(self.interface["interface_version"], 2)
+        (controller,) = self.interface["controller"]
+        self.assertEqual(controller["type"], "Win32")
+        self.assertIs(controller["win32"]["deferred_binding"], True)
+        self.assertNotIn("window_regex", controller["win32"])
+        self.assertNotIn("class_regex", controller["win32"])
+
+    def test_only_start_is_enabled_by_default_in_task_list_and_core_preset(self):
+        expected = [("StartGame", True), ("CloseGame", False)]
+        self.assertEqual([(task["name"], task["default_check"]) for task in self.tasks], expected)
+        core = next(preset for preset in self.presets if preset["name"] == "Core")
+        self.assertEqual([(task["name"], task["enabled"]) for task in core["task"]], expected)
+
+    def test_tasks_invoke_separate_actions_without_chaining(self):
+        for task in self.tasks:
+            with self.subTest(task=task["name"]):
+                node = self.pipeline[task["entry"]]
+                self.assertEqual(node["recognition"], "DirectHit")
+                self.assertEqual(node["action"], "Custom")
+                self.assertEqual(node["custom_action"], task["name"])
+                self.assertFalse(node.get("next"))
+
+    def test_start_accepts_an_optional_file_and_one_window_mode(self):
+        start = next(task for task in self.tasks if task["name"] == "StartGame")
+        self.assertCountEqual(start["option"], ["ClientPath", "WindowMode"])
+        client = self.options["ClientPath"]
+        self.assertEqual(client["type"], "input")
+        (path,) = client["inputs"]
+        self.assertEqual(path["input_type"], "file")
+        self.assertEqual(path["default"], "")
+        params = client["pipeline_override"][start["entry"]]["custom_action_param"]
+        self.assertEqual(params["client_path"], "{" + path["name"] + "}")
+        mode = self.options["WindowMode"]
+        self.assertEqual(mode["type"], "select")
+        self.assertEqual([case["name"] for case in mode["cases"]], ["Windowed1080p"])
+        self.assertEqual(mode["default_case"], "Windowed1080p")
+
+    def test_close_switch_passes_real_booleans_and_defaults_to_fullscreen(self):
+        close = next(task for task in self.tasks if task["name"] == "CloseGame")
+        self.assertEqual(close["option"], ["FullscreenAfterExit"])
+        switch = self.options["FullscreenAfterExit"]
+        self.assertEqual(switch["type"], "switch")
+        self.assertEqual(switch["default_case"], "Yes")
+        self.assertIs(self.pipeline[close["entry"]]["custom_action_param"]["fullscreen"], True)
+        self.assertCountEqual([case["name"] for case in switch["cases"]], ["Yes", "No"])
+        for case in switch["cases"]:
+            override = case["pipeline_override"]
+            self.assertEqual(list(override), [close["entry"]])
+            self.assertIs(override[close["entry"]]["custom_action_param"]["fullscreen"], case["name"] == "Yes")

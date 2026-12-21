@@ -1,0 +1,33 @@
+{
+    "task": [
+        {
+            "name": "CloseGame",
+            "label": "⏻ 关闭游戏",
+            "group": ["Core"],
+            "entry": "CloseGame",
+            "description": "请求游戏正常退出，保留官方启动器。可单独执行。",
+            "option": ["FullscreenAfterExit"],
+            "default_check": false
+        }
+    ],
+    "option": {
+        "FullscreenAfterExit": {
+            "type": "switch",
+            "label": "退出后全屏",
+            "description": "确认游戏已退出后设为无边框全屏，方便下次手动游玩。关闭此选项会保留游戏的显示设置。",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "label": "开启",
+                    "pipeline_override": { "CloseGame": { "custom_action_param": { "fullscreen": true } } }
+                },
+                {
+                    "name": "No",
+                    "label": "关闭",
+                    "pipeline_override": { "CloseGame": { "custom_action_param": { "fullscreen": false } } }
+                }
+            ],
+            "default_case": "Yes"
+        }
+    }
+}

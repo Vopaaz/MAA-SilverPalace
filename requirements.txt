@@ -1,0 +1,5 @@
+MaaFw==6.1.0rc1
+MaaAgentBinary==1.0.1
+numpy==2.4.6
+pywin32==311
+StrEnum==0.5.0

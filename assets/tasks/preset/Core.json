@@ -1,0 +1,12 @@
+{
+    "preset": [
+        {
+            "name": "Core",
+            "label": "核心基础",
+            "task": [
+                { "name": "StartGame", "enabled": true },
+                { "name": "CloseGame", "enabled": false }
+            ]
+        }
+    ]
+}

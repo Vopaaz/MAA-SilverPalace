@@ -1,0 +1,41 @@
+{
+    "task": [
+        {
+            "name": "StartGame",
+            "label": "🚀 启动游戏",
+            "group": ["Core"],
+            "entry": "StartGame",
+            "description": "通过国服启动器进入主世界。游戏已运行时直接接管。请先完成账号登录和游戏更新。",
+            "option": ["ClientPath", "WindowMode"],
+            "default_check": true
+        }
+    ],
+    "option": {
+        "ClientPath": {
+            "type": "input",
+            "label": "客户端路径",
+            "description": "留空时从开始菜单自动检测。手动指定时请选择 SilverPalaceClient.exe。",
+            "inputs": [
+                {
+                    "name": "path",
+                    "label": "客户端路径",
+                    "input_type": "file",
+                    "pipeline_type": "string",
+                    "default": ""
+                }
+            ],
+            "pipeline_override": {
+                "StartGame": { "custom_action_param": { "client_path": "{path}" } }
+            }
+        },
+        "WindowMode": {
+            "type": "select",
+            "label": "窗口",
+            "description": "🔒 固定开启。启动时自动调整游戏窗口，所有任务均按 1920 × 1080 识别。",
+            "cases": [
+                { "name": "Windowed1080p", "label": "1080p" }
+            ],
+            "default_case": "Windowed1080p"
+        }
+    }
+}
