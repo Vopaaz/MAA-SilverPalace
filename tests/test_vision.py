@@ -46,6 +46,16 @@ class ScreenBindingTest(unittest.TestCase):
             screen.click((640, 506))
         self.controller.post_click.assert_called_once_with(640, 506)
 
+    def test_escape_requires_valid_window_and_successful_keypress(self):
+        screen = Screen(self.window, self.context)
+        self.controller.post_click_key.return_value.wait.return_value.succeeded = False
+        with self.assertRaises(RuntimeError):
+            screen.press_escape()
+        self.controller.info = {"hwnd": 456}
+        with self.assertRaises(RuntimeError):
+            screen.press_escape()
+        self.controller.post_click_key.assert_called_once_with(0x1B)
+
 
 def result(text: str, score: float = 0.99) -> OCRResult:
     return OCRResult(Rect(480, 481, 320, 50), score, text)
@@ -71,8 +81,11 @@ class RecognitionTest(unittest.TestCase):
         results = [result("开始游戏", 0.45), result("重新开始游戏"), result("游戏更新")]
         self.assertIsNone(find_text(results, "开始游戏"))
 
-    def test_world_requires_wheel_label_with_optional_keyboard_hint(self):
-        for text, expected in (("功能轮盘Tab", True), ("功能轮盘", True), ("冲刺Shift", False), ("98%", False)):
+    def test_world_requires_wheel_label_with_optional_input_hint(self):
+        for text, expected in (
+            ("功能轮盘Tab", True), ("功能轮盘", True), ("功能轮盘 LB", True),
+            ("冲刺Shift", False), ("冲刺RB", False), ("98%", False),
+        ):
             with self.subTest(text=text):
                 self.screen.read.return_value = [result(text)]
                 self.assertEqual(Screen.in_world(self.screen, self.image), expected)

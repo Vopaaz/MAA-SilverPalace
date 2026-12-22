@@ -14,6 +14,8 @@ DEFAULT_SETTINGS = {
         "helpImproveSoftware": False,
         "scheduledUpdateCheckEnabled": False,
         "autoRunOnLaunch": False,
+        "sidePanelExpanded": False,
+        "onboardingCompleted": True,
         "screenshotPanelExpanded": False,
         "showOptionPreview": True,
     },

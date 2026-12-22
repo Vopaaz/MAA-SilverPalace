@@ -21,7 +21,8 @@ class SyncProjectTest(unittest.TestCase):
                 destination = self.runtime / source.relative_to(ASSETS)
                 self.assertEqual(destination.read_bytes(), source.read_bytes())
         settings = json.loads(self.config.read_bytes())["settings"]
-        for key in ("autoRunOnLaunch", "webServerEnabled", "allowLanAccess", "scheduledUpdateCheckEnabled"):
+        self.assertIs(settings["onboardingCompleted"], True)
+        for key in ("sidePanelExpanded", "autoRunOnLaunch", "webServerEnabled", "allowLanAccess", "scheduledUpdateCheckEnabled"):
             self.assertIs(settings[key], False)
 
     def test_resync_refreshes_tasks_without_overwriting_user_configuration(self):
@@ -71,7 +72,7 @@ class CoreProjectBindingsTest(unittest.TestCase):
         self.assertNotIn("class_regex", controller["win32"])
 
     def test_only_start_is_enabled_by_default_in_task_list_and_core_preset(self):
-        expected = [("StartGame", True), ("CloseGame", False)]
+        expected = [("StartGame", True), ("CollectPropertyIncome", False), ("CloseGame", False)]
         self.assertEqual([(task["name"], task["default_check"]) for task in self.tasks], expected)
         core = next(preset for preset in self.presets if preset["name"] == "Core")
         self.assertEqual([(task["name"], task["enabled"]) for task in core["task"]], expected)
@@ -99,6 +100,13 @@ class CoreProjectBindingsTest(unittest.TestCase):
         self.assertEqual(mode["type"], "select")
         self.assertEqual([case["name"] for case in mode["cases"]], ["Windowed1080p"])
         self.assertEqual(mode["default_case"], "Windowed1080p")
+
+    def test_property_income_task_has_no_options_or_parameters(self):
+        collect = next(task for task in self.tasks if task["name"] == "CollectPropertyIncome")
+        self.assertEqual(collect["entry"], collect["name"])
+        self.assertEqual(collect["group"], ["Core"])
+        self.assertFalse(collect.get("option"))
+        self.assertEqual(self.pipeline[collect["entry"]]["custom_action_param"], {})
 
     def test_close_switch_passes_real_booleans_and_defaults_to_fullscreen(self):
         close = next(task for task in self.tasks if task["name"] == "CloseGame")

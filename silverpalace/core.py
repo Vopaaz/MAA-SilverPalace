@@ -6,6 +6,8 @@ from maa.context import Context
 
 from .display import set_fullscreen
 from .installation import Installation
+from .navigation import GameNavigator
+from .property_income import PropertyIncome
 from .vision import CaptureError, Point, Screen
 from .windows import (
     RECOGNITION_SIZE,
@@ -42,6 +44,13 @@ class GameSession:
         if not game:
             raise TimeoutError("未找到游戏窗口，请检查启动器是否提示更新或登录。")
         self.enter_world(game)
+
+    def collect_property_income(self) -> None:
+        game = find_window(self.install)
+        if not game:
+            raise RuntimeError("未找到白银之城窗口，请先进入主世界。")
+        navigator = GameNavigator(self.connect_game(game), self.wait)
+        PropertyIncome(navigator, self.report).collect()
 
     def launch_from_button(self) -> None:
         if not find_window(self.install, launcher=True):
@@ -133,7 +142,7 @@ class GameSession:
         if clicks >= 3:
             raise RuntimeError("点击后仍停留在标题界面，请检查权限和游戏登录状态。")
         self.wait()
-        if not screen.window.hover_title_button(point):
+        if not screen.window.hover_game_point(point):
             self.report("等待白银之城窗口处于前台，请保持标题页可见")
             self.wait(4)
             return False

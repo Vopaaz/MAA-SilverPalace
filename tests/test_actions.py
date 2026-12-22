@@ -31,16 +31,17 @@ class GameActionTest(unittest.TestCase):
         args = SimpleNamespace(custom_action_name=name, custom_action_param=params)
         return self.action.run(self.context, args)
 
-    def test_start_then_close_reuses_the_selected_client(self):
+    def test_start_collect_and_close_reuse_the_selected_client(self):
         selected = Installation(Path("白银之城") / "Silver Palace" / CLIENT)
         self.resolve_path.return_value = selected
         self.assertTrue(self.run_action("StartGame", {"client_path": f"  {selected.client}  "}))
+        self.assertTrue(self.run_action("CollectPropertyIncome", {}))
         self.assertTrue(self.run_action("CloseGame", {"fullscreen": False}))
         self.resolve_path.assert_called_once_with(selected.client)
         actions.detect_installation.assert_not_called()
         actions.find_running_installation.assert_not_called()
-        actions.GameSession.assert_called_with(selected, self.context, ANY)
-        self.assertEqual(self.session.method_calls, [call.start(), call.close(False)])
+        self.assertEqual(actions.GameSession.call_args_list, [call(selected, self.context, ANY)] * 3)
+        self.assertEqual(self.session.method_calls, [call.start(), call.collect_property_income(), call.close(False)])
         self.context.tasker.post_stop.assert_not_called()
 
     def test_start_alone_detects_installation_when_path_is_blank(self):
@@ -50,6 +51,21 @@ class GameActionTest(unittest.TestCase):
         self.session.start.assert_called_once()
         self.session.close.assert_not_called()
         self.assert_released()
+
+    def test_collect_alone_uses_only_the_running_game(self):
+        self.assertTrue(self.run_action("CollectPropertyIncome", {}))
+        actions.GameSession.assert_called_once_with(actions.find_running_installation.return_value, self.context, ANY)
+        actions.detect_installation.assert_not_called()
+        self.assertEqual(self.session.method_calls, [call.collect_property_income()])
+        self.assert_released()
+
+    def test_collect_without_running_game_stops_before_start_or_close(self):
+        actions.find_running_installation.return_value = None
+        self.assertFalse(self.run_action("CollectPropertyIncome", {}))
+        self.context.tasker.post_stop.assert_called_once()
+        self.assertFalse(self.run_action("CloseGame", {"fullscreen": True}))
+        actions.detect_installation.assert_not_called()
+        actions.GameSession.assert_not_called()
 
     def test_close_alone_prefers_the_running_game(self):
         self.assertTrue(self.run_action("CloseGame", {"fullscreen": True}))
@@ -101,11 +117,31 @@ class GameActionTest(unittest.TestCase):
         self.assertFalse(self.run_action("StartGame", {}))
         self.context.tasker.post_stop.assert_called_once()
         self.assert_released()
+        self.assertFalse(self.run_action("CollectPropertyIncome", {}))
+        self.session.collect_property_income.assert_not_called()
         self.assertFalse(self.run_action("CloseGame", {"fullscreen": True}))
         self.session.close.assert_not_called()
         self.assertTrue(self.run_action("StartGame", {}))
         self.assertTrue(self.run_action("CloseGame", {"fullscreen": True}))
         self.session.close.assert_called_once_with(True)
+
+    def test_failed_collection_blocks_close_until_successful_retry(self):
+        self.session.collect_property_income.side_effect = [TimeoutError(), None]
+        self.assertTrue(self.run_action("StartGame", {}))
+        self.assertFalse(self.run_action("CollectPropertyIncome", {}))
+        self.context.tasker.post_stop.assert_called_once()
+        self.assertFalse(self.run_action("CloseGame", {"fullscreen": True}))
+        self.session.close.assert_not_called()
+        self.assertTrue(self.run_action("CollectPropertyIncome", {}))
+        self.assertTrue(self.run_action("CloseGame", {"fullscreen": True}))
+        self.session.close.assert_called_once_with(True)
+
+    def test_interrupted_collection_releases_mutex_and_blocks_close(self):
+        self.session.collect_property_income.side_effect = InterruptedError()
+        self.assertFalse(self.run_action("CollectPropertyIncome", {}))
+        self.assert_released()
+        self.assertFalse(self.run_action("CloseGame", {"fullscreen": True}))
+        self.session.close.assert_not_called()
 
     def test_stop_in_progress_does_not_issue_another_stop(self):
         self.context.tasker.stopping = True

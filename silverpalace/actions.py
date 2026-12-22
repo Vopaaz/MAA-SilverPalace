@@ -35,15 +35,18 @@ class GameAction(CustomAction):
     def __init__(self):
         super().__init__()
         self.installation: Installation | None = None
-        self.start_failed = False
+        self.unfinished_task: str | None = None
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         name = argv.custom_action_name
-        if name == "StartGame":
-            self.start_failed = True
         try:
+            if self.unfinished_task and name not in ("StartGame", self.unfinished_task):
+                raise RuntimeError("前一项任务未完成，已跳过后续任务。")
+            if name != "CloseGame":
+                self.unfinished_task = name
             with reserve_game():
                 self.execute(context, name, json.loads(argv.custom_action_param))
+            self.unfinished_task = None
             return True
         except InterruptedError:
             return False
@@ -65,10 +68,13 @@ class GameAction(CustomAction):
             install = Installation.from_path(Path(path.strip())) if path.strip() else detect_installation()
             self.create_session(context, install).start()
             self.installation = install
-            self.start_failed = False
+        elif name == "CollectPropertyIncome":
+            install = self.installation or find_running_installation()
+            if not install:
+                raise RuntimeError("游戏未运行，请先启动游戏并进入主世界。")
+            self.create_session(context, install).collect_property_income()
+            self.installation = install
         elif name == "CloseGame":
-            if self.start_failed:
-                raise RuntimeError("启动未完成，已跳过关闭游戏。")
             fullscreen = options.get("fullscreen")
             if not isinstance(fullscreen, bool):
                 raise ValueError("退出后设为全屏的选项无效。")

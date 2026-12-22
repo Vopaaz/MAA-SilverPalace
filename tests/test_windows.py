@@ -115,10 +115,10 @@ class WindowsTest(TemporaryInstallationTestCase):
 
     def test_hover_at_title_uses_client_coordinates_and_rechecks_foreground(self):
         self.gui.GetClientRect.return_value = (0, 0, 1920, 1080)
-        self.gui.GetForegroundWindow.side_effect = [90, 10]
+        self.gui.GetForegroundWindow.side_effect = [90, 10, 10]
         self.gui.ClientToScreen.return_value = (1720, 939)
         self.gui.WindowFromPoint.return_value = 10
-        self.assertTrue(self.game.hover_title_button((640, 506)))
+        self.assertTrue(self.game.hover_game_point((640, 506)))
         self.gui.SetForegroundWindow.assert_called_once_with(10)
         self.gui.ClientToScreen.assert_called_once_with(10, (960, 759))
         self.api.SetCursorPos.assert_called_once_with((1720, 939))
@@ -128,7 +128,7 @@ class WindowsTest(TemporaryInstallationTestCase):
         for foreground, under_pointer in ((10, 20), (20, 10)):
             self.gui.GetForegroundWindow.return_value = foreground
             self.gui.WindowFromPoint.return_value = under_pointer
-            self.assertFalse(self.game.hover_title_button((640, 506)))
+            self.assertFalse(self.game.hover_game_point((640, 506)))
         self.api.SetCursorPos.assert_not_called()
 
     def test_vanished_process_is_ignored_but_access_denied_stops_launch(self):

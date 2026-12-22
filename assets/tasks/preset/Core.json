@@ -5,6 +5,7 @@
             "label": "核心基础",
             "task": [
                 { "name": "StartGame", "enabled": true },
+                { "name": "CollectPropertyIncome", "enabled": false },
                 { "name": "CloseGame", "enabled": false }
             ]
         }

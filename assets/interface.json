@@ -35,6 +35,7 @@
     "task": [],
     "import": [
         "tasks/StartGame.json",
+        "tasks/CollectPropertyIncome.json",
         "tasks/CloseGame.json",
         "tasks/preset/Core.json"
     ]

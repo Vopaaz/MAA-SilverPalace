@@ -65,6 +65,24 @@ class GameSessionTest(unittest.TestCase):
         core.start_launcher.assert_not_called()
         self.launcher_screen.click.assert_not_called()
 
+    def test_collect_reuses_connection_and_leaves_game_running(self):
+        with patch.object(core, "PropertyIncome") as income:
+            self.session.collect_property_income()
+        navigator, report = income.call_args.args
+        self.assertIs(navigator.screen, self.screen)
+        self.assertIs(report, self.session.report)
+        income.return_value.collect.assert_called_once()
+        core.start_launcher.assert_not_called()
+        self.game.request_close.assert_not_called()
+
+    def test_collect_without_a_window_does_not_start_game(self):
+        core.find_window.side_effect = None
+        core.find_window.return_value = None
+        with self.assertRaises(RuntimeError):
+            self.session.collect_property_income()
+        core.Screen.assert_not_called()
+        core.start_launcher.assert_not_called()
+
     def test_missing_launch_button_times_out_without_clicking(self):
         core.game_running.return_value = False
         self.launcher_screen.find_launch_button.return_value = None
@@ -138,13 +156,13 @@ class GameSessionTest(unittest.TestCase):
         self.screen.in_world.side_effect = [False, True, True]
         self.screen.find_start_button.side_effect = [(640, 506), None]
         self.session.start()
-        self.game.hover_title_button.assert_called_once_with((640, 506))
+        self.game.hover_game_point.assert_called_once_with((640, 506))
         self.screen.click.assert_not_called()
 
     def test_covered_title_prevents_click(self):
         self.screen.in_world.side_effect = [False, True, True]
         self.screen.find_start_button.return_value = (640, 506)
-        self.game.hover_title_button.return_value = False
+        self.game.hover_game_point.return_value = False
         self.session.start()
         self.screen.click.assert_not_called()
 

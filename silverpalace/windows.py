@@ -104,18 +104,28 @@ class Window:
         if win32gui.IsIconic(self.handle):
             win32gui.ShowWindow(self.handle, win32con.SW_RESTORE)
 
-    def hover_title_button(self, point: tuple[int, int]) -> bool:
-        if self.client_size() != TARGET_SIZE:
-            return False
+    def focus_game(self) -> bool:
+        self.check()
         if win32gui.GetForegroundWindow() != self.handle:
             try:
                 win32gui.SetForegroundWindow(self.handle)
             except pywintypes.error:
                 return False
+        return win32gui.GetForegroundWindow() == self.handle
+
+    def get_visible_game_point(self, point: tuple[int, int]) -> tuple[int, int] | None:
+        if self.client_size() != TARGET_SIZE or win32gui.GetForegroundWindow() != self.handle:
+            return None
         x = round(point[0] * TARGET_SIZE[0] / RECOGNITION_SIZE[0])
         y = round(point[1] * TARGET_SIZE[1] / RECOGNITION_SIZE[1])
         position = win32gui.ClientToScreen(self.handle, (x, y))
-        if win32gui.GetForegroundWindow() != self.handle or win32gui.WindowFromPoint(position) != self.handle:
+        return position if win32gui.WindowFromPoint(position) == self.handle else None
+
+    def hover_game_point(self, point: tuple[int, int]) -> bool:
+        if not self.focus_game():
+            return False
+        position = self.get_visible_game_point(point)
+        if position is None:
             return False
         win32api.SetCursorPos(position)
         return True

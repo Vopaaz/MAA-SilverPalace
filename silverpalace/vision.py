@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 
 import numpy as np
+import win32con
 from maa.context import Context
 from maa.define import OCRResult
 from maa.pipeline import JBindTarget, JOCR
@@ -70,9 +71,14 @@ class Screen:
 
     def in_world(self, image: np.ndarray) -> bool:
         hud = self.read(image, (1010, 630, 270, 90))
-        return any(find_text(hud, text) for text in ("功能轮盘", "功能轮盘TAB"))
+        return any(find_text(hud, text) for text in ("功能轮盘", "功能轮盘TAB", "功能轮盘LB"))
 
     def click(self, point: Point) -> None:
         self.check_target()
         if not self.controller.post_click(*point).wait().succeeded:
             raise RuntimeError("点击未成功，请检查游戏和助手的权限。")
+
+    def press_escape(self) -> None:
+        self.check_target()
+        if not self.controller.post_click_key(win32con.VK_ESCAPE).wait().succeeded:
+            raise RuntimeError("未能向游戏发送 Esc，请检查游戏和助手的权限。")
