@@ -20,11 +20,15 @@ class PropertyIncomeTest(unittest.TestCase):
         self.window = Mock(spec=Window)
         self.window.client_size.return_value = TARGET_SIZE
         self.screen = Mock(spec=Screen, window=self.window)
+        self.screen.has_property_title.side_effect = lambda image: Screen.has_property_title(self.screen, image)
         self.image = np.zeros((720, 1280, 3), dtype=np.uint8)
         self.screen.capture.return_value = self.image
         self.screen.read.return_value = []
         self.navigator = GameNavigator(self.screen, Mock())
         self.task = PropertyIncome(self.navigator, Mock())
+        assistance = self.enterContext(patch("silverpalace.property_income.PropertyAssistance"))
+        self.assistance = assistance.return_value
+        self.assistance.is_report.return_value = False
         self.tile = (903, 384)
         self.menu_from_world = [None, self.tile, self.tile, None]
         self.enterContext(patch("silverpalace.navigation.monotonic", side_effect=count(step=0.5)))
@@ -111,7 +115,25 @@ class PropertyIncomeTest(unittest.TestCase):
             with patch.object(self.task, "read_income", side_effect=readings):
                 self.task.collect()
         self.screen.click.assert_called_once_with((903, 384))
+        self.assistance.collect_and_renew.assert_called_once_with()
         self.assertEqual(self.screen.press_escape.call_count, 2)
+
+    def test_unconfirmed_assistance_stops_without_leaving_the_page(self):
+        self.assistance.collect_and_renew.side_effect = TimeoutError()
+        with patch.object(self.task, "read_income", return_value=IncomeState.UNAVAILABLE):
+            with self.assertRaises(TimeoutError):
+                self.task.collect()
+        self.screen.press_escape.assert_not_called()
+        self.screen.click.assert_not_called()
+
+    def test_resumes_report_then_checks_left_income_without_reopening_assistance(self):
+        self.assistance.is_report.return_value = True
+        with patch.object(self.task, "read_income", side_effect=[IncomeState.UNAVAILABLE] * 2 + [None]):
+            self.task.collect()
+        self.assistance.renew.assert_called_once_with()
+        self.assistance.collect_and_renew.assert_not_called()
+        self.screen.click.assert_not_called()
+        self.screen.press_escape.assert_called_once()
 
     def test_resumes_on_property_page_without_reopening_menu(self):
         readings = [IncomeState.UNAVAILABLE] * 3 + [None]
@@ -144,5 +166,6 @@ class PropertyIncomeTest(unittest.TestCase):
             with patch.object(self.task, "read_income", side_effect=readings):
                 self.task.collect()
         self.assertEqual(self.screen.click.call_args_list, [call((903, 384)), call((163, 108))])
+        self.assistance.collect_and_renew.assert_called_once_with()
         self.assertEqual(self.screen.press_escape.call_count, 2)
         self.task.report.assert_any_call("已确认领取地产收益")

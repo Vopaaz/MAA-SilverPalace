@@ -73,6 +73,9 @@ class Screen:
         hud = self.read(image, (1010, 630, 270, 90))
         return any(find_text(hud, text) for text in ("功能轮盘", "功能轮盘TAB", "功能轮盘LB"))
 
+    def has_property_title(self, image: np.ndarray) -> bool:
+        return find_text(self.read(image, (22, 10, 205, 51)), "城市地产") is not None
+
     def click(self, point: Point) -> None:
         self.check_target()
         if not self.controller.post_click(*point).wait().succeeded:

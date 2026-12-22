@@ -5,7 +5,7 @@
             "label": "🏙️ 领取地产收益",
             "group": ["Core"],
             "entry": "CollectPropertyIncome",
-            "description": "领取「城市地产」左上角的累计收益后返回主世界。倒计时中自动跳过。请保持游戏在前台。",
+            "description": "领取累计收益和已完成的协助奖励，通过「一键协助」开启下一轮。两项独立检查，进行中的协助保持不变。请保持游戏在前台。",
             "default_check": false
         }
     ]
