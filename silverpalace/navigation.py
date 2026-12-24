@@ -5,7 +5,7 @@ from typing import TypeVar
 
 import numpy as np
 
-from .vision import Point, Screen, find_text
+from .vision import Point, Screen, find_text, is_same_button
 from .windows import RECOGNITION_SIZE, TARGET_SIZE
 
 
@@ -52,17 +52,14 @@ class GameNavigator:
         raise TimeoutError("未识别到主世界，请检查游戏画面。")
 
     def wait_for_foreground(self, report: Callable[[str], None]) -> None:
-        self.check_window()
-        if self.screen.window.focus_game():
-            return
-        report("请将白银之城切到前台，等待进入菜单")
-        deadline = monotonic() + 60
+        report("正在将白银之城切换到前台")
+        deadline = monotonic() + 15
         while monotonic() < deadline:
-            self.wait(0.5)
             self.check_window()
             if self.screen.window.focus_game():
                 return
-        raise TimeoutError("等待游戏前台超时，未打开菜单。")
+            self.wait(0.5)
+        raise TimeoutError("无法将白银之城切换到前台，已停止操作。")
 
     def press_escape(self) -> None:
         self.check_window()
@@ -91,14 +88,52 @@ class GameNavigator:
             raise RuntimeError("游戏窗口已切换或按钮被遮挡，已停止操作。")
         self.screen.click(point)
 
+    def dismiss_reward_notice(self, point: Point) -> None:
+        self.click_verified(point, lambda image: is_same_button(point, self.screen.find_reward_notice(image)))
+        self.wait(0.8)
+
     def find_menu_entry(self, image: np.ndarray, label: str) -> Point | None:
-        entries = self.screen.read(image, (710, 370, 390, 54))
-        if not any(find_text(entries, neighbor) for neighbor in ("同谋", "能力映现", "银河商港", "线索板")):
+        if label == "侦探行令":
+            entries = self.screen.read(image, (937, 295, 161, 50))
+            neighbors = ("地图",)
+        else:
+            entries = self.screen.read(image, (710, 370, 390, 54))
+            neighbors = ("同谋", "能力映现", "银河商港", "线索板")
+        if not any(find_text(entries, neighbor) for neighbor in neighbors):
             return None
         point = find_text(entries, label)
         if point:
             return point[0], point[1] - 16
         return None
+
+    def open_menu_page(
+        self,
+        initial_screen: np.ndarray,
+        label: str,
+        find_tile: Callable[[np.ndarray], Point | None],
+        on_destination: Callable[[np.ndarray], bool],
+        report: Callable[[str], None],
+    ) -> None:
+        if not find_tile(initial_screen):
+            self.wait_for_world()
+            self.press_escape()
+        report(f"正在从主菜单进入「{label}」")
+        tile = self.wait_for(find_tile, f"主菜单中未识别到「{label}」，已停止操作。")
+        self.wait(1.2)
+        self.click_menu_tile(tile, find_tile, on_destination)
+        self.wait(2.5)
+        remaining_tile = find_tile(self.capture())
+        if remaining_tile:
+            report(f"仍在主菜单，重新确认「{label}」入口")
+            self.click_menu_tile(remaining_tile, find_tile, on_destination)
+
+    def click_menu_tile(
+        self,
+        tile: Point,
+        find_tile: Callable[[np.ndarray], Point | None],
+        on_destination: Callable[[np.ndarray], bool],
+    ) -> None:
+        self.click_verified(tile, lambda image: is_same_button(tile, find_tile(image)), already_reached=on_destination)
 
     def return_to_world(self, on_source_page: Callable[[np.ndarray], bool]) -> None:
         self.wait(1.2)

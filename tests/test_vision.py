@@ -56,6 +56,14 @@ class ScreenBindingTest(unittest.TestCase):
             screen.press_escape()
         self.controller.post_click_key.assert_called_once_with(0x1B)
 
+    def test_to_do_list_uses_f2_only_on_the_verified_window(self):
+        screen = Screen(self.window, self.context)
+        screen.open_to_do_list()
+        self.controller.info = {"hwnd": 456}
+        with self.assertRaises(RuntimeError):
+            screen.open_to_do_list()
+        self.controller.post_click_key.assert_called_once_with(0x71)
+
 
 def result(text: str, score: float = 0.99) -> OCRResult:
     return OCRResult(Rect(480, 481, 320, 50), score, text)

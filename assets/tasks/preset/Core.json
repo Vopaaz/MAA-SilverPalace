@@ -6,6 +6,8 @@
             "task": [
                 { "name": "StartGame", "enabled": true },
                 { "name": "CollectPropertyIncome", "enabled": false },
+                { "name": "CollectWarrantRewards", "enabled": false },
+                { "name": "CollectCityRoamingRewards", "enabled": false },
                 { "name": "CloseGame", "enabled": false }
             ]
         }

@@ -5,14 +5,14 @@ from maa.agent.agent_server import AgentServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from silverpalace.actions import GameAction
+from silverpalace.actions import COLLECTION_ACTIONS, GameAction
 from silverpalace.windows import enable_dpi_awareness
 
 
 def main(identifier: str) -> None:
     enable_dpi_awareness()
     action = GameAction()
-    for name in ("StartGame", "CollectPropertyIncome", "CloseGame"):
+    for name in ("StartGame", *COLLECTION_ACTIONS, "CloseGame"):
         if not AgentServer.register_custom_action(name, action):
             raise RuntimeError(f"无法注册动作 {name}")
     if not AgentServer.start_up(identifier):

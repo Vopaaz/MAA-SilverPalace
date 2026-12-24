@@ -5,13 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from .navigation import GameNavigator
-from .vision import Point, find_text
-
-
-def has_reward_badge(image: np.ndarray) -> bool:
-    badge = image[80:99, 1234:1255]
-    red = (badge[:, :, 2] > 185) & (badge[:, :, 1] < 110) & (badge[:, :, 0] < 100)
-    return np.count_nonzero(red) >= 20
+from .vision import Point, find_text, has_red_badge
 
 
 @dataclass
@@ -35,7 +29,7 @@ class PropertyAssistance:
             return None
         fields = screen.read(image, (1010, 82, 190, 54))
         ready = find_text(fields, "协助完成，可领取奖励") or find_text(fields, "协助完成,可领取奖励")
-        if has_reward_badge(image):
+        if has_red_badge(image, (1234, 80, 21, 19)):
             return True if ready else None
         if any("协助" in field.text or "可领取" in field.text for field in fields):
             return None

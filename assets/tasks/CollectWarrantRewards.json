@@ -1,0 +1,12 @@
+{
+    "task": [
+        {
+            "name": "CollectWarrantRewards",
+            "label": "📜 领取侦探行令奖励",
+            "group": ["Core"],
+            "entry": "CollectWarrantRewards",
+            "description": "先在「纪事」领取已完成任务的经验，再在「行录」领取已解锁的奖励。没有可领内容时跳过，遇到需要自选的奖励时停止。请保持游戏在前台。",
+            "default_check": false
+        }
+    ]
+}

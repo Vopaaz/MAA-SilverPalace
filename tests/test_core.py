@@ -13,6 +13,11 @@ class GameSessionTest(unittest.TestCase):
         self.context = Mock(spec=core.Context)
         self.context.tasker.stopping = False
         self.session = core.GameSession(self.install, self.context, Mock())
+        self.collection_tasks = {
+            "PropertyIncome": self.session.collect_property_income,
+            "WarrantRewards": self.session.collect_warrant_rewards,
+            "CityRoamingRewards": self.session.collect_city_roaming_rewards,
+        }
         self.launcher = Mock(spec=core.Window)
         self.game = Mock(spec=core.Window)
         self.game.client_size.return_value = (1920, 1080)
@@ -66,22 +71,33 @@ class GameSessionTest(unittest.TestCase):
         self.launcher_screen.click.assert_not_called()
 
     def test_collect_reuses_connection_and_leaves_game_running(self):
-        with patch.object(core, "PropertyIncome") as income:
-            self.session.collect_property_income()
-        navigator, report = income.call_args.args
-        self.assertIs(navigator.screen, self.screen)
-        self.assertIs(report, self.session.report)
-        income.return_value.collect.assert_called_once()
+        for name, collect in self.collection_tasks.items():
+            with self.subTest(task=name), patch.object(core, name) as task:
+                collect()
+                navigator, report = task.call_args.args
+                self.assertIs(navigator.screen, self.screen)
+                self.assertEqual(navigator.wait, self.session.wait)
+                self.assertIs(report, self.session.report)
+                task.return_value.collect.assert_called_once_with()
         core.start_launcher.assert_not_called()
         self.game.request_close.assert_not_called()
 
     def test_collect_without_a_window_does_not_start_game(self):
         core.find_window.side_effect = None
         core.find_window.return_value = None
-        with self.assertRaises(RuntimeError):
-            self.session.collect_property_income()
+        for collect in self.collection_tasks.values():
+            with self.subTest(task=collect.__name__), self.assertRaises(RuntimeError):
+                collect()
         core.Screen.assert_not_called()
         core.start_launcher.assert_not_called()
+
+    def test_stop_before_collection_prevents_connecting_to_game(self):
+        self.context.tasker.stopping = True
+        for collect in self.collection_tasks.values():
+            with self.subTest(task=collect.__name__), self.assertRaises(InterruptedError):
+                collect()
+        core.find_window.assert_not_called()
+        core.Screen.assert_not_called()
 
     def test_missing_launch_button_times_out_without_clicking(self):
         core.game_running.return_value = False
@@ -106,6 +122,12 @@ class GameSessionTest(unittest.TestCase):
         self.launcher_screen.click.assert_not_called()
         self.screen.click.assert_not_called()
         self.assertEqual(self.screen.in_world.call_count, 4)
+
+    def test_start_retries_foreground_even_if_game_is_already_in_world(self):
+        self.game.focus_game.side_effect = [False, True]
+        self.session.start()
+        self.assertEqual(self.game.focus_game.call_count, 2)
+        self.screen.click.assert_not_called()
 
     def test_capture_error_resets_world_confirmation_after_reconnecting(self):
         image = self.screen.capture.return_value
@@ -164,6 +186,15 @@ class GameSessionTest(unittest.TestCase):
         self.screen.find_start_button.return_value = (640, 506)
         self.game.hover_game_point.return_value = False
         self.session.start()
+        self.screen.click.assert_not_called()
+
+    def test_title_covered_after_hover_blocks_click_at_reconfirmed_point(self):
+        self.screen.in_world.side_effect = [False, True, True]
+        self.screen.find_start_button.side_effect = [(640, 506), (640, 507)]
+        self.game.get_visible_game_point.return_value = None
+        self.session.start()
+        self.game.hover_game_point.assert_called_once_with((640, 506))
+        self.game.get_visible_game_point.assert_called_once_with((640, 507))
         self.screen.click.assert_not_called()
 
     def test_unrecognized_screen_times_out_without_input(self):

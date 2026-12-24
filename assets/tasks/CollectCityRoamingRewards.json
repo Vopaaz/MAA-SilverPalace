@@ -1,0 +1,12 @@
+{
+    "task": [
+        {
+            "name": "CollectCityRoamingRewards",
+            "label": "👣 领取城中漫游奖励",
+            "group": ["Core"],
+            "entry": "CollectCityRoamingRewards",
+            "description": "按 F2 打开「待办事项」，进入「城中漫游」。先领取右侧已完成任务的足迹，再领取左侧已解锁的奖励，最后返回主世界。只领奖，不前往执行任务。",
+            "default_check": false
+        }
+    ]
+}

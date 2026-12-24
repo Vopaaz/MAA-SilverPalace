@@ -4,11 +4,13 @@ from time import monotonic, sleep
 
 from maa.context import Context
 
+from .city_roaming import CityRoamingRewards
 from .display import set_fullscreen
 from .installation import Installation
 from .navigation import GameNavigator
 from .property_income import PropertyIncome
 from .vision import CaptureError, Point, Screen
+from .warrant import WarrantRewards
 from .windows import (
     RECOGNITION_SIZE,
     TARGET_SIZE,
@@ -45,12 +47,21 @@ class GameSession:
             raise TimeoutError("未找到游戏窗口，请检查启动器是否提示更新或登录。")
         self.enter_world(game)
 
-    def collect_property_income(self) -> None:
+    def create_navigator(self) -> GameNavigator:
+        self.wait()
         game = find_window(self.install)
         if not game:
             raise RuntimeError("未找到白银之城窗口，请先进入主世界。")
-        navigator = GameNavigator(self.connect_game(game), self.wait)
-        PropertyIncome(navigator, self.report).collect()
+        return GameNavigator(self.connect_game(game), self.wait)
+
+    def collect_property_income(self) -> None:
+        PropertyIncome(self.create_navigator(), self.report).collect()
+
+    def collect_warrant_rewards(self) -> None:
+        WarrantRewards(self.create_navigator(), self.report).collect()
+
+    def collect_city_roaming_rewards(self) -> None:
+        CityRoamingRewards(self.create_navigator(), self.report).collect()
 
     def launch_from_button(self) -> None:
         if not find_window(self.install, launcher=True):
@@ -112,6 +123,7 @@ class GameSession:
 
     def enter_world(self, game: Window) -> None:
         screen = self.connect_game(game)
+        GameNavigator(screen, self.wait).wait_for_foreground(self.report)
         self.report("等待标题界面或主世界")
         deadline = monotonic() + 600
         clicks = 0
@@ -143,7 +155,7 @@ class GameSession:
             raise RuntimeError("点击后仍停留在标题界面，请检查权限和游戏登录状态。")
         self.wait()
         if not screen.window.hover_game_point(point):
-            self.report("等待白银之城窗口处于前台，请保持标题页可见")
+            self.report("标题页按钮被遮挡或窗口未就绪，正在重试")
             self.wait(4)
             return False
         self.wait(0.4)
@@ -159,6 +171,8 @@ class GameSession:
         if not confirmed:
             return False
         self.wait()
+        if screen.window.get_visible_game_point(confirmed) is None:
+            return False
         screen.click(confirmed)
         self.report("已点击标题页开始按钮，等待进入主世界")
         self.wait(4)

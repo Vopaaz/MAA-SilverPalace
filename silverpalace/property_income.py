@@ -54,25 +54,7 @@ class PropertyIncome:
             self.report("暂无可领取的地产收益，已跳过")
 
     def open_property(self, initial_screen: np.ndarray) -> None:
-        if not self.find_tile(initial_screen):
-            self.navigator.wait_for_world()
-            self.navigator.press_escape()
-        self.report("正在从主菜单进入城市地产")
-        tile = self.navigator.wait_for(self.find_tile, "主菜单中未识别到「地产」，已停止操作。")
-        self.navigator.wait(1.2)
-        self.click_tile(tile)
-        self.navigator.wait(2.5)
-        remaining_tile = self.find_tile(self.navigator.capture())
-        if remaining_tile:
-            self.report("仍在主菜单，重新确认「地产」入口")
-            self.click_tile(remaining_tile)
-
-    def click_tile(self, tile: Point) -> None:
-        def is_same_tile(image: np.ndarray) -> bool:
-            current = self.find_tile(image)
-            return current is not None and abs(current[0] - tile[0]) <= 5 and abs(current[1] - tile[1]) <= 5
-
-        self.navigator.click_verified(tile, is_same_tile, already_reached=self.is_property_page)
+        self.navigator.open_menu_page(initial_screen, "地产", self.find_tile, self.is_property_page, self.report)
 
     def find_tile(self, image: np.ndarray) -> Point | None:
         point = self.navigator.find_menu_entry(image, "地产")

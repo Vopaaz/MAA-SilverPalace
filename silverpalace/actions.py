@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -10,6 +11,13 @@ from maa.custom_action import CustomAction
 from .core import GameSession
 from .installation import Installation, detect_installation
 from .windows import find_running_installation
+
+
+COLLECTION_ACTIONS: dict[str, Callable[[GameSession], None]] = {
+    "CollectPropertyIncome": lambda session: session.collect_property_income(),
+    "CollectWarrantRewards": lambda session: session.collect_warrant_rewards(),
+    "CollectCityRoamingRewards": lambda session: session.collect_city_roaming_rewards(),
+}
 
 
 @contextmanager
@@ -68,11 +76,11 @@ class GameAction(CustomAction):
             install = Installation.from_path(Path(path.strip())) if path.strip() else detect_installation()
             self.create_session(context, install).start()
             self.installation = install
-        elif name == "CollectPropertyIncome":
+        elif name in COLLECTION_ACTIONS:
             install = self.installation or find_running_installation()
             if not install:
                 raise RuntimeError("游戏未运行，请先启动游戏并进入主世界。")
-            self.create_session(context, install).collect_property_income()
+            COLLECTION_ACTIONS[name](self.create_session(context, install))
             self.installation = install
         elif name == "CloseGame":
             fullscreen = options.get("fullscreen")

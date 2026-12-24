@@ -105,12 +105,20 @@ class Window:
             win32gui.ShowWindow(self.handle, win32con.SW_RESTORE)
 
     def focus_game(self) -> bool:
-        self.check()
-        if win32gui.GetForegroundWindow() != self.handle:
-            try:
-                win32gui.SetForegroundWindow(self.handle)
-            except pywintypes.error:
+        self.restore()
+        foreground = win32gui.GetForegroundWindow()
+        if foreground == self.handle:
+            return True
+        try:
+            if foreground and win32gui.GetAncestor(foreground, win32con.GA_ROOTOWNER) == self.handle:
                 return False
+            flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
+            win32gui.SetWindowPos(self.handle, win32con.HWND_TOP, 0, 0, 0, 0, flags)
+            win32gui.SetForegroundWindow(self.handle)
+            win32gui.SendMessageTimeout(self.handle, win32con.WM_NULL, 0, 0, win32con.SMTO_ABORTIFHUNG, 500)
+        except pywintypes.error:
+            return False
+        self.check()
         return win32gui.GetForegroundWindow() == self.handle
 
     def get_visible_game_point(self, point: tuple[int, int]) -> tuple[int, int] | None:

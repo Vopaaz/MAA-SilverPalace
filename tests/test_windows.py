@@ -2,7 +2,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import ANY, call, patch
 
 import pywintypes
 import win32con
@@ -84,6 +84,7 @@ class WindowsTest(TemporaryInstallationTestCase):
         self.process.GetWindowThreadProcessId.return_value = (1, self.game.pid)
         self.process_path.return_value = self.game.path
         self.gui.IsWindow.return_value = True
+        self.gui.IsIconic.return_value = False
 
     def create_lookalike(self, path):
         lookalike = self.root / "other" / path.relative_to(self.root)
@@ -112,6 +113,35 @@ class WindowsTest(TemporaryInstallationTestCase):
         with patch.object(windows, "list_game_process_paths", return_value={self.executable, other_client}):
             with self.assertRaises(RuntimeError):
                 windows.find_running_installation()
+
+    def test_focus_waits_for_game_to_process_activation_before_checking_foreground(self):
+        self.gui.GetForegroundWindow.side_effect = lambda: 10 if self.gui.SendMessageTimeout.called else 90
+        self.assertTrue(self.game.focus_game())
+        self.gui.assert_has_calls([
+            call.SetWindowPos(10, win32con.HWND_TOP, 0, 0, 0, 0, ANY),
+            call.SetForegroundWindow(10),
+            call.SendMessageTimeout(10, win32con.WM_NULL, 0, 0, win32con.SMTO_ABORTIFHUNG, ANY),
+        ])
+
+    def test_game_dialog_keeps_focus_and_blocks_hover(self):
+        self.gui.GetForegroundWindow.return_value = 90
+        self.gui.GetAncestor.return_value = self.game.handle
+        self.assertFalse(self.game.hover_game_point((640, 506)))
+        self.gui.SetWindowPos.assert_not_called()
+        self.gui.SetForegroundWindow.assert_not_called()
+        self.api.SetCursorPos.assert_not_called()
+
+    def test_denied_activation_or_unresponsive_game_blocks_hover(self):
+        self.gui.GetForegroundWindow.return_value = 90
+        for operation, code in (
+            ("SetForegroundWindow", winerror.ERROR_ACCESS_DENIED),
+            ("SendMessageTimeout", winerror.ERROR_TIMEOUT),
+        ):
+            error = pywintypes.error(code, operation, "")
+            with self.subTest(operation=operation), patch.object(self.gui, operation, side_effect=error) as failed:
+                self.assertFalse(self.game.hover_game_point((640, 506)))
+                failed.assert_called_once()
+        self.api.SetCursorPos.assert_not_called()
 
     def test_hover_at_title_uses_client_coordinates_and_rechecks_foreground(self):
         self.gui.GetClientRect.return_value = (0, 0, 1920, 1080)
@@ -187,7 +217,7 @@ class WindowsTest(TemporaryInstallationTestCase):
             self.gui.IsWindow.return_value = exists
             self.process.GetWindowThreadProcessId.return_value = (1, pid)
             self.process_path.return_value = path
-            for operation in self.game.request_close, self.game.resize_game:
+            for operation in self.game.request_close, self.game.resize_game, self.game.focus_game:
                 with self.subTest(exists=exists, pid=pid, path=path, operation=operation), self.assertRaises(RuntimeError):
                     operation()
         self.user32.PostMessageW.assert_not_called()
