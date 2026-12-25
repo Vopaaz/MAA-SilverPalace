@@ -8,6 +8,7 @@ from unittest.mock import ANY, DEFAULT, Mock, call, patch
 
 from agent import main as agent_main
 from silverpalace import actions
+from silverpalace.coffee_workshop import CoffeeOptions
 from silverpalace.installation import CLIENT, Installation
 from silverpalace.training_options import TrainingOptions
 
@@ -44,6 +45,15 @@ class GameActionTest(unittest.TestCase):
         params = options if isinstance(options, str) else json.dumps(options, ensure_ascii=False)
         args = SimpleNamespace(custom_action_name=name, custom_action_param=params)
         return self.action.run(self.context, args)
+
+    def test_coffee_uses_the_current_queued_limit(self):
+        self.context.get_node_data.return_value = {"attach": {"limit": "13"}}
+        self.assertTrue(self.run_action("RunCoffeeWorkshop", {}))
+        self.context.get_node_data.return_value = {"attach": {"limit": 0}}
+        self.assertTrue(self.run_action("RunCoffeeWorkshop", {}))
+        self.assertEqual(self.session.run_coffee_workshop.call_args_list, [
+            call(CoffeeOptions(13)), call(CoffeeOptions(None)),
+        ])
 
     def test_start_collect_and_close_reuse_the_selected_client(self):
         selected = Installation(Path("白银之城") / "Silver Palace" / CLIENT)

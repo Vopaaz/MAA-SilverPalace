@@ -77,6 +77,7 @@ class CoreProjectBindingsTest(unittest.TestCase):
             ("StartGame", True),
             ("CollectPropertyIncome", False),
             ("RunTraining", False),
+            ("RunCoffeeWorkshop", False),
             ("CollectWarrantRewards", False),
             ("CollectCityRoamingRewards", False),
             ("CloseGame", False),
@@ -117,6 +118,19 @@ class CoreProjectBindingsTest(unittest.TestCase):
                 self.assertEqual(collect["group"], ["Core"])
                 self.assertFalse(collect.get("option"))
                 self.assertEqual(self.pipeline[name]["custom_action_param"], {})
+
+    def test_coffee_limit_is_only_visible_for_a_fixed_budget(self):
+        task = next(task for task in self.tasks if task["name"] == "RunCoffeeWorkshop")
+        self.assertEqual(task["option"], ["CoffeeBudget"])
+        budget = self.options["CoffeeBudget"]
+        all_points, fixed = budget["cases"]
+        self.assertEqual(budget["default_case"], all_points["name"])
+        self.assertNotIn("option", all_points)
+        self.assertEqual(all_points["pipeline_override"]["RunCoffeeWorkshop"]["attach"], {"limit": 0})
+        self.assertEqual(self.pipeline["RunCoffeeWorkshop"]["attach"], {"limit": 0})
+        amount = self.options[fixed["option"][0]]
+        self.assertEqual(amount["inputs"][0]["default"], "20")
+        self.assertEqual(amount["pipeline_override"]["RunCoffeeWorkshop"]["attach"], {"limit": "{limit}"})
 
     def test_training_options_match_the_supported_catalogue(self):
         task = next(task for task in self.tasks if task["name"] == "RunTraining")

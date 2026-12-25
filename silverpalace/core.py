@@ -5,6 +5,7 @@ from time import monotonic, sleep
 from maa.context import Context
 
 from .city_roaming import CityRoamingRewards
+from .coffee_workshop import CoffeeOptions, CoffeeWorkshop
 from .combat import Combat
 from .display import set_fullscreen
 from .installation import Installation
@@ -71,6 +72,11 @@ class GameSession:
         navigator = self.create_navigator()
         task = CityRoamingRewards(navigator, self.report)
         navigator.run_with_recovery(task.collect, task.is_roaming, self.report)
+
+    def run_coffee_workshop(self, options: CoffeeOptions) -> None:
+        navigator = self.create_navigator()
+        task = CoffeeWorkshop(navigator, self.report)
+        navigator.run_with_recovery(lambda: task.run(options), task.route.is_recoverable, self.report)
 
     def run_training(self, options: TrainingOptions) -> None:
         navigator = self.create_navigator()

@@ -36,6 +36,19 @@
             "Node.Action.Failed": "历练未完成"
         }
     },
+    "RunCoffeeWorkshop": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "RunCoffeeWorkshop",
+        "custom_action_param": {},
+        "attach": { "limit": 0 },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "focus": {
+            "Node.Action.Starting": "正在执行咖啡工坊峰值营业",
+            "Node.Action.Failed": "咖啡工坊未完成"
+        }
+    },
     "CollectWarrantRewards": {
         "recognition": "DirectHit",
         "action": "Custom",

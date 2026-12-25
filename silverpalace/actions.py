@@ -8,6 +8,7 @@ import win32event
 from maa.context import Context
 from maa.custom_action import CustomAction
 
+from .coffee_workshop import CoffeeOptions
 from .core import GameSession
 from .installation import Installation, detect_installation
 from .navigation import RecoveredTaskFailure
@@ -82,7 +83,7 @@ class GameAction(CustomAction):
             install = Installation.from_path(Path(path.strip())) if path.strip() else detect_installation()
             self.create_session(context, install).start()
             self.installation = install
-        elif name in COLLECTION_ACTIONS or name == "RunTraining":
+        elif name in COLLECTION_ACTIONS or name in ("RunTraining", "RunCoffeeWorkshop"):
             install = self.installation or find_running_installation()
             if not install:
                 raise RuntimeError("游戏未运行，请先启动游戏并进入主世界。")
@@ -90,6 +91,9 @@ class GameAction(CustomAction):
             if name == "RunTraining":
                 data = context.get_node_data(name) or {}
                 session.run_training(TrainingOptions.from_params(data.get("attach", {})))
+            elif name == "RunCoffeeWorkshop":
+                data = context.get_node_data(name) or {}
+                session.run_coffee_workshop(CoffeeOptions.from_params(data.get("attach", {})))
             else:
                 COLLECTION_ACTIONS[name](session)
             self.installation = install

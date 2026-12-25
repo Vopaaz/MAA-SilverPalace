@@ -1,0 +1,41 @@
+{
+    "task": [
+        {
+            "name": "RunCoffeeWorkshop",
+            "label": "☕ 咖啡工坊",
+            "group": ["Core"],
+            "entry": "RunCoffeeWorkshop",
+            "description": "只做峰值营业。按订单制作咖啡，领取古董币。未解锁或空闲行程不足时跳过，不补充行程。",
+            "option": ["CoffeeBudget"],
+            "default_check": false
+        }
+    ],
+    "option": {
+        "CoffeeBudget": {
+            "type": "select",
+            "label": "空闲行程用量",
+            "default_case": "All",
+            "cases": [
+                { "name": "All", "label": "用尽剩余", "pipeline_override": { "RunCoffeeWorkshop": { "attach": { "limit": 0 } } } },
+                { "name": "Fixed", "label": "指定点数", "option": ["CoffeeLimit"] }
+            ]
+        },
+        "CoffeeLimit": {
+            "type": "input",
+            "label": "最多消耗",
+            "inputs": [
+                {
+                    "name": "limit",
+                    "label": "空闲行程点数",
+                    "default": "20",
+                    "pipeline_type": "string",
+                    "verify": "^[1-9][0-9]{0,8}$",
+                    "pattern_msg": "请填写正整数"
+                }
+            ],
+            "pipeline_override": {
+                "RunCoffeeWorkshop": { "attach": { "limit": "{limit}" } }
+            }
+        }
+    }
+}

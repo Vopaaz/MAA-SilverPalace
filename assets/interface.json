@@ -37,6 +37,7 @@
         "tasks/StartGame.json",
         "tasks/CollectPropertyIncome.json",
         "tasks/RunTraining.json",
+        "tasks/RunCoffeeWorkshop.json",
         "tasks/CollectWarrantRewards.json",
         "tasks/CollectCityRoamingRewards.json",
         "tasks/CloseGame.json",
