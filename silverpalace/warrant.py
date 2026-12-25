@@ -5,7 +5,12 @@ from enum import Enum
 import numpy as np
 
 from .navigation import GameNavigator
-from .vision import Point, find_text, has_red_badge, is_same_button
+from .vision import Point, find_text, has_red_badge, is_same_button, requires_reward_selection
+
+
+@dataclass(frozen=True)
+class RecordConfirmation:
+    point: Point
 
 
 class WarrantTab(Enum):
@@ -25,7 +30,10 @@ class WarrantRewards:
     def collect(self) -> None:
         self.navigator.wait_for_foreground(self.report)
         image = self.navigator.capture()
-        if not self.has_title(image):
+        if self.find_record_confirmation(image):
+            self.confirm_claim(WarrantTab.RECORD)
+            self.report("已确认收取「行录」奖励")
+        elif not self.has_title(image):
             self.navigator.open_menu_page(image, "侦探行令", self.find_tile, self.has_title, self.report)
         self.collect_rewards()
         self.navigator.return_to_world(self.has_title)
@@ -42,10 +50,14 @@ class WarrantRewards:
 
     def read_tab(self, image: np.ndarray) -> WarrantTab | None:
         fields = self.navigator.screen.read(image, (10, 10, 240, 65))
-        if not find_text(fields, "侦探行令"):
-            return None
         tabs = [tab for tab in WarrantTab if find_text(fields, tab.value)]
-        return tabs[0] if len(tabs) == 1 else None
+        if len(tabs) != 1:
+            return None
+        if not find_text(fields, "侦探行令"):
+            title = self.navigator.screen.read(image, (67, 22, 60, 18), line=True)
+            if not find_text(title, "侦探行令"):
+                return None
+        return tabs[0]
 
     def switch_to(self, target: WarrantTab) -> None:
         current = self.navigator.wait_for(self.read_tab, "未确认侦探行令的当前页。")
@@ -97,22 +109,50 @@ class WarrantRewards:
         self.confirm_claim(tab)
         self.report(f"已确认收取「{tab.value}」奖励")
 
-    def read_result(self, image: np.ndarray, tab: WarrantTab) -> bool | Point | None:
+    def find_record_confirmation(self, image: np.ndarray) -> Point | None:
+        fields = self.navigator.screen.read(image, (180, 65, 920, 620))
+        if requires_reward_selection(fields):
+            return None
+        blocked = ("购买", "支付", "消耗", "充值", "是否解锁")
+        if any(term in "".join(field.text.split()) for field in fields for term in blocked):
+            return None
+        markers = (
+            ("获得道具", (640, 155)),
+            ("解锁「真相的通途」可额外获取", (639, 397)),
+            ("解锁「真理的信标」", (522, 650)),
+        )
+        if not all(is_same_button(center, find_text(fields, label)) for label, center in markers):
+            return None
+        point = find_text(fields, "确认")
+        return point if is_same_button((751, 650), point) else None
+
+    def read_result(self, image: np.ndarray, tab: WarrantTab) -> bool | Point | RecordConfirmation | None:
         notice = self.navigator.screen.find_reward_notice(image)
         if notice:
             return notice
-        if self.read_tab(image) != tab or self.find_claim_button(image):
+        current = self.read_tab(image)
+        if current is None and tab == WarrantTab.RECORD:
+            point = self.find_record_confirmation(image)
+            return RecordConfirmation(point) if point else None
+        if current != tab or self.find_claim_button(image):
             return None
         if tab.has_badge(image):
             return None
         return True
 
     def confirm_claim(self, tab: WarrantTab) -> None:
-        def read(image: np.ndarray) -> bool | Point | None:
+        def read(image: np.ndarray) -> bool | Point | RecordConfirmation | None:
             return self.read_result(image, tab)
 
         result = self.navigator.wait_for(read, "未能确认领取结果，已停止操作。")
+        if isinstance(result, RecordConfirmation):
+            self.navigator.click_verified(
+                result.point, lambda image: is_same_button(result.point, self.find_record_confirmation(image))
+            )
+            self.navigator.wait(1)
+            result = self.navigator.wait_for(read, "未能确认获得道具后的画面。")
         if isinstance(result, tuple):
             self.navigator.dismiss_reward_notice(result)
-            if self.navigator.wait_for(read, "未能确认已返回行令页面。") is not True:
-                raise RuntimeError("奖励弹窗仍然存在，已停止操作。")
+            result = self.navigator.wait_for(read, "未能确认已返回行令页面。")
+        if result is not True:
+            raise RuntimeError("奖励弹窗仍然存在，已停止操作。")

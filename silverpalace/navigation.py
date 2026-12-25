@@ -5,11 +5,15 @@ from typing import TypeVar
 
 import numpy as np
 
-from .vision import Point, Screen, find_text, is_same_button
+from .vision import CaptureError, Point, Screen, find_text, is_same_button, requires_reward_selection
 from .windows import RECOGNITION_SIZE, TARGET_SIZE
 
 
 Result = TypeVar("Result")
+
+
+class RecoveredTaskFailure(RuntimeError):
+    pass
 
 
 @dataclass
@@ -61,11 +65,87 @@ class GameNavigator:
             self.wait(0.5)
         raise TimeoutError("无法将白银之城切换到前台，已停止操作。")
 
+    def run_with_recovery(
+        self, run: Callable[[], None], on_task_page: Callable[[np.ndarray], bool], report: Callable[[str], None]
+    ) -> None:
+        try:
+            run()
+        except CaptureError:
+            raise
+        except (TimeoutError, RuntimeError) as error:
+            self.wait(0)
+            report(f"当前任务失败，正在检查能否返回主世界。{error}")
+            self.recover_world(on_task_page)
+            raise RecoveredTaskFailure("已确认回到主世界，保留本项的失败记录，继续后续任务。") from error
+
+    def recover_world(self, on_task_page: Callable[[np.ndarray], bool]) -> None:
+        def identify(image: np.ndarray) -> str | None:
+            fields = self.screen.read(image, (180, 65, 920, 620))
+            if requires_reward_selection(fields):
+                raise RuntimeError("奖励需要手动选择，已停止本轮任务。")
+            if any(find_text(fields, label) for label in ("确定", "确认", "取消", "已获得", "获得道具", "协助报告")):
+                return None
+            return self.identify_destination(image) or ("task" if on_task_page(image) else None)
+
+        page = self.wait_for(identify, "无法确认当前页面，已停止本轮任务。", timeout=4)
+        if page == "world":
+            self.wait_for_world()
+            return
+        self.return_to_world(lambda image: identify(image) == page)
+
     def press_escape(self) -> None:
         self.check_window()
         if not self.screen.window.focus_game():
             raise RuntimeError("请将白银之城切到前台。")
         self.screen.press_escape()
+
+    def ensure_visible(self, point: Point) -> None:
+        self.check_window()
+        if self.screen.window.get_visible_game_point(point) is None:
+            raise RuntimeError("游戏窗口已切换或按钮被遮挡，已停止操作。")
+
+    def press_key(self, key: int, label: str) -> None:
+        self.ensure_visible((640, 360))
+        self.screen.press_key(key, label)
+
+    def hold_key(self, key: int, seconds: float) -> None:
+        self.hold_input(lambda pressed: self.screen.set_key_pressed(key, pressed), seconds)
+
+    def turn_camera(self, horizontal: int) -> None:
+        while horizontal:
+            step = max(-260, min(horizontal, 260))
+            self.ensure_visible((640, 360))
+            self.screen.turn_camera(step)
+            horizontal -= step
+            if horizontal:
+                self.wait(0.035)
+        self.wait(0.35)
+
+    def hold_attack(self, seconds: float) -> None:
+        self.hold_input(self.screen.set_attack_pressed, seconds)
+
+    def click_combat_button(self, contact: int) -> None:
+        self.ensure_visible((640, 360))
+        self.screen.click_combat_button(contact)
+
+    def hold_input(self, set_pressed: Callable[[bool], None], seconds: float) -> None:
+        self.ensure_visible((640, 360))
+        try:
+            set_pressed(True)
+            self.wait(seconds)
+        finally:
+            set_pressed(False)
+
+    def swipe_verified(self, start: Point, end: Point, verify: Callable[[np.ndarray], bool]) -> None:
+        self.check_window()
+        if not self.screen.window.hover_game_point(start):
+            raise RuntimeError("游戏列表被遮挡，未滚动。")
+        self.wait(0.3)
+        if not verify(self.capture()):
+            raise RuntimeError("滚动前游戏列表已改变。")
+        self.ensure_visible(start)
+        self.ensure_visible(end)
+        self.screen.swipe(start, end)
 
     def click_verified(
         self,
@@ -83,9 +163,7 @@ class GameNavigator:
             if already_reached and already_reached(image):
                 return
             raise RuntimeError("点击前画面已改变，任务已停止。")
-        self.check_window()
-        if self.screen.window.get_visible_game_point(point) is None:
-            raise RuntimeError("游戏窗口已切换或按钮被遮挡，已停止操作。")
+        self.ensure_visible(point)
         self.screen.click(point)
 
     def dismiss_reward_notice(self, point: Point) -> None:

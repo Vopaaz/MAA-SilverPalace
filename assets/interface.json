@@ -13,7 +13,7 @@
             "win32": {
                 "deferred_binding": true,
                 "screencap": "FramePool",
-                "mouse": "SendMessageWithCursorPos",
+                "mouse": "Seize",
                 "keyboard": "PostMessage"
             }
         }
@@ -36,6 +36,7 @@
     "import": [
         "tasks/StartGame.json",
         "tasks/CollectPropertyIncome.json",
+        "tasks/RunTraining.json",
         "tasks/CollectWarrantRewards.json",
         "tasks/CollectCityRoamingRewards.json",
         "tasks/CloseGame.json",

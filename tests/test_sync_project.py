@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scripts.sync_project import sync_project
+from silverpalace.training_options import DUNGEON_CATEGORIES, TrainingOptions
 
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
@@ -75,6 +76,7 @@ class CoreProjectBindingsTest(unittest.TestCase):
         expected = [
             ("StartGame", True),
             ("CollectPropertyIncome", False),
+            ("RunTraining", False),
             ("CollectWarrantRewards", False),
             ("CollectCityRoamingRewards", False),
             ("CloseGame", False),
@@ -115,6 +117,46 @@ class CoreProjectBindingsTest(unittest.TestCase):
                 self.assertEqual(collect["group"], ["Core"])
                 self.assertFalse(collect.get("option"))
                 self.assertEqual(self.pipeline[name]["custom_action_param"], {})
+
+    def test_training_options_match_the_supported_catalogue(self):
+        task = next(task for task in self.tasks if task["name"] == "RunTraining")
+        self.assertEqual(task["option"], ["TrainingMode", "TrainingTier", "TrainingQuantity"])
+        modes = self.options["TrainingMode"]["cases"]
+        self.assertEqual([mode["label"] for mode in modes], ["指定副本", "跟随培养目标"])
+        self.assertEqual(modes[0]["option"], ["TrainingCategory"])
+        self.assertFalse(modes[1].get("option"))
+        self.assertEqual(modes[1]["pipeline_override"]["RunTraining"]["attach"], {"dungeon": ""})
+        categories = self.options["TrainingCategory"]["cases"]
+        self.assertEqual(len(categories), 5)
+        observed = []
+        for category in categories:
+            key, = category["option"]
+            for case in self.options[key]["cases"]:
+                dungeon = case["pipeline_override"]["RunTraining"]["attach"]["dungeon"]
+                self.assertIn(dungeon, case["label"])
+                observed.append((dungeon, category["label"]))
+        self.assertCountEqual(observed, DUNGEON_CATEGORIES.items())
+
+    def test_training_defaults_and_budget_are_scoped_to_each_task(self):
+        defaults = self.pipeline["RunTraining"]["attach"]
+        self.assertEqual(TrainingOptions.from_params(defaults), TrainingOptions("实战锻炼", None, 1))
+        tiers = self.options["TrainingTier"]["cases"]
+        self.assertEqual(self.options["TrainingTier"]["default_case"], "HighestUnlocked")
+        self.assertEqual(tiers[0]["name"], "HighestUnlocked")
+        self.assertEqual(tiers[0]["label"], "最高已解锁")
+        self.assertEqual([case["pipeline_override"]["RunTraining"]["attach"]["tier"] for case in tiers], list(range(7)))
+        quantity = self.options["TrainingQuantity"]
+        fixed, exhaustive = quantity["cases"]
+        self.assertEqual(quantity["default_case"], fixed["name"])
+        self.assertEqual(exhaustive["pipeline_override"]["RunTraining"]["attach"], {"claims": 0})
+        self.assertFalse(exhaustive.get("option"))
+        key, = fixed["option"]
+        count, = self.options[key]["inputs"]
+        self.assertEqual(count["default"], "1")
+        self.assertEqual(count["pipeline_type"], "string")
+        self.assertRegex("10", count["verify"])
+        for invalid in ("", "0", "-1", "1.5"):
+            self.assertNotRegex(invalid, count["verify"])
 
     def test_close_switch_passes_real_booleans_and_defaults_to_fullscreen(self):
         close = next(task for task in self.tasks if task["name"] == "CloseGame")

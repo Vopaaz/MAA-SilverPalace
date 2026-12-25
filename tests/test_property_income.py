@@ -33,6 +33,16 @@ class PropertyIncomeTest(unittest.TestCase):
         self.menu_from_world = [None, self.tile, self.tile, None]
         self.enterContext(patch("silverpalace.navigation.monotonic", side_effect=count(step=0.5)))
 
+    def test_capped_income_and_conflicting_status(self):
+        self.assertEqual(classify_income({"已达上限"}), IncomeState.READY)
+        self.assertIsNone(classify_income({"已达上限", "已领取"}))
+        self.assertIsNone(classify_income({"已达上限", "00:48后可领取收益"}))
+
+    def test_capped_income_label_can_be_read_separately_with_badge(self):
+        self.image[64:74, 292:302, 2] = 255
+        self.screen.read.side_effect = [[field("城市地产")], [field("已达上限", 0.65)], [field("已达上限")]]
+        self.assertEqual(self.task.read_income(self.image), IncomeState.READY)
+
     def test_requires_city_property_and_income_labels_with_high_confidence(self):
         for title, label in (
             (field("城市地产", 0.5), field("当前可领取")),

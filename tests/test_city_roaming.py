@@ -105,6 +105,54 @@ class CityRoamingTest(unittest.TestCase):
             self.screen.read.return_value = [field(text, (214, 520, 73, 46), score)]
             self.assertIsNone(self.task.read_steps(self.image))
 
+    def test_daily_reset_recovers_missing_zero_and_finds_claim_button(self):
+        original = [field("CEE", (219, 507, 64, 13), 0.52)]
+        expanded = [field("2", (186, 522, 23, 22), 0.29), field("0", (236, 529, 26, 33), 1.0)]
+        buttons = [field("领取", (1005, 230, 46, 26)), self.go]
+        self.screen.read.side_effect = [self.header, original, expanded, buttons]
+        self.assertEqual(self.task.read_progress(self.image), RoamingProgress(0, (1028, 243)))
+        self.screen.read.assert_any_call(self.image, (185, 495, 130, 96))
+
+    def test_reset_fallback_requires_a_confident_large_centered_zero(self):
+        for candidate in (
+            field("0", (190, 529, 26, 33)),
+            field("0", (236, 529, 26, 33), 0.6),
+            field("0", (243, 538, 12, 14)),
+            field("20", (236, 529, 26, 33)),
+        ):
+            with self.subTest(candidate=candidate):
+                self.screen.read.side_effect = [[], [candidate], [candidate]]
+                self.assertIsNone(self.task.read_steps(self.image))
+
+    def test_uncertain_zero_requires_an_independent_close_read(self):
+        zero = field("0", (233, 528, 30, 34), 0.67)
+        for text, score, expected in (("0", 0.98, 0), ("0", 0.8, None), ("10", 1, None)):
+            self.screen.read.side_effect = [[], [zero], [field(text, (227, 520, 44, 46), score)]]
+            self.assertEqual(self.task.read_steps(self.image), expected)
+            self.screen.read.assert_called_with(self.image, (227, 520, 44, 46), line=True)
+
+    def test_reset_fallback_does_not_override_an_uncertain_total(self):
+        zero = field("0", (236, 529, 26, 33))
+        uncertain = field("20", (220, 520, 50, 46), 0.6)
+        for original in ([uncertain], [uncertain, zero]):
+            self.screen.read.side_effect = [original, [zero]]
+            self.assertIsNone(self.task.read_steps(self.image))
+
+    def test_login_and_property_claim_both_milestones_in_one_notice(self):
+        available = reward_page()
+        available[441:450, 231:239] = (30, 60, 239)
+        available[383:392, 230:239] = (30, 60, 239)
+        claimed = reward_page(458, 400)
+        self.screen.capture.side_effect = [self.image] * 3 + [available] * 4 + [self.image] * 2 + [claimed]
+        buttons = [field("领取", (1005, 230, 46, 26)), field("领取", (1004, 341, 47, 28)), self.go]
+        before = [self.header, [], [field("0", (236, 529, 26, 33))], buttons]
+        after = [self.header, [field("50", (213, 516, 70, 52))]]
+        self.screen.read.side_effect = before * 3 + (after + [[self.go]]) * 2 + (after + [self.milestones]) * 3
+        self.screen.find_reward_notice.side_effect = [(640, 660), (640, 659), None]
+        self.task.collect_rewards()
+        self.assertEqual(self.screen.click.call_args_list, [call((1028, 243)), call((219, 458)), call((640, 660))])
+        self.task.report.assert_called_with("已确认领取 20、40 足迹档位奖励")
+
     def test_one_click_claims_multiple_rows_before_checking_milestones(self):
         before = RoamingProgress(130, (1028, 243))
         after = RoamingProgress(190, None)
@@ -134,10 +182,20 @@ class CityRoamingTest(unittest.TestCase):
         self.task.collect_rewards()
         self.screen.click.assert_not_called()
 
-    def test_only_unlocked_unchecked_levels_are_pending(self):
+    def test_only_unlocked_levels_with_badges_are_pending(self):
+        image = reward_page(458)
+        image[383:392, 230:239] = (30, 60, 239)
         self.screen.read.side_effect = [self.header, [field("50", (240, 520, 43, 46))], self.milestones]
-        self.assertEqual(self.task.read_pending_rewards(reward_page(458), 50), {40})
+        self.assertEqual(self.task.read_pending_rewards(image, 50), {40})
         self.assertFalse(has_claimed_checkmark(np.full_like(self.image, 255), 458))
+
+    def test_missing_or_conflicting_milestone_indicators_block_claim(self):
+        conflicting = reward_page(458)
+        conflicting[441:450, 231:239] = (30, 60, 239)
+        for image in (reward_page(), conflicting):
+            self.screen.read.side_effect = [self.header, [field("20", (220, 518, 64, 51))], self.milestones]
+            self.assertIsNone(self.task.read_pending_rewards(image, 20))
+        self.screen.click.assert_not_called()
 
     def test_missing_milestone_marker_does_not_allow_click(self):
         self.screen.read.side_effect = [self.header, self.steps, self.milestones[1:]]
@@ -150,6 +208,7 @@ class CityRoamingTest(unittest.TestCase):
             with patch.object(self.task, "read_pending_rewards", side_effect=[pending, pending, frozenset()]):
                 self.task.collect_rewards()
         self.screen.click.assert_called_once_with((219, 458))
+        self.task.report.assert_called_with("已确认领取 20、40 足迹档位奖励")
 
     def test_notice_closed_only_after_rechecking_and_then_next_available_level(self):
         both = frozenset({20, 40})

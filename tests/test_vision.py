@@ -17,6 +17,33 @@ class ScreenBindingTest(unittest.TestCase):
         self.controller = self.context.tasker.controller
         self.controller.info = {"hwnd": 123}
 
+    def test_launcher_button_requires_visible_foreground_target(self):
+        screen = Screen(self.window, self.context)
+        image = np.zeros((720, 1300, 3), dtype=np.uint8)
+        screen.capture = Mock(return_value=image)
+        screen.read = Mock(return_value=[OCRResult(Rect(1000, 520, 100, 50), 0.99, "开始游戏")])
+        self.window.client_size.return_value = (1950, 1080)
+        self.window.focus_game.return_value = False
+        self.assertIsNone(screen.find_launch_button())
+        screen.capture.assert_not_called()
+        self.window.focus_game.return_value = True
+        self.window.visible_point.return_value = None
+        self.assertIsNone(screen.find_launch_button())
+        self.window.visible_point.assert_called_once_with((1050, 545), (1300, 720), (1950, 1080))
+        self.window.visible_point.return_value = (1600, 800)
+        self.assertEqual(screen.find_launch_button(), (1050, 545))
+
+    def test_combat_inputs_only_target_the_connected_window(self):
+        screen = Screen(self.window, self.context)
+        screen.set_attack_pressed(True)
+        screen.set_attack_pressed(False)
+        self.controller.post_touch_down.assert_called_once_with(640, 360)
+        self.controller.post_touch_up.assert_called_once_with()
+        self.controller.info = {"hwnd": 456}
+        with self.assertRaises(RuntimeError):
+            screen.set_key_pressed(ord("W"), True)
+        self.controller.post_key_down.assert_not_called()
+
     def test_refuses_unbound_controller(self):
         self.context.run_action_direct.return_value.success = False
         with self.assertRaises(CaptureError):
@@ -45,6 +72,18 @@ class ScreenBindingTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             screen.click((640, 506))
         self.controller.post_click.assert_called_once_with(640, 506)
+
+    def test_turn_uses_relative_horizontal_input_on_bound_game_only(self):
+        screen = Screen(self.window, self.context)
+        screen.turn_camera(-125)
+        self.controller.post_relative_move.assert_called_once_with(-125, 0)
+        self.controller.post_relative_move.return_value.wait.return_value.succeeded = False
+        with self.assertRaisesRegex(RuntimeError, "转动"):
+            screen.turn_camera(110)
+        self.controller.info = {"hwnd": 456}
+        with self.assertRaises(RuntimeError):
+            screen.turn_camera(110)
+        self.assertEqual(self.controller.post_relative_move.call_count, 2)
 
     def test_escape_requires_valid_window_and_successful_keypress(self):
         screen = Screen(self.window, self.context)
@@ -97,3 +136,14 @@ class RecognitionTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.screen.read.return_value = [result(text)]
                 self.assertEqual(Screen.in_world(self.screen, self.image), expected)
+
+    def test_bright_ground_requires_second_exact_wheel_read(self):
+        for label, expected in (("功能轮盘Tab", True), ("功育伦盘Tab", False)):
+            self.screen.read.side_effect = [[result("功削能轮盘Tab")], [result(label)]]
+            self.assertEqual(Screen.in_world(self.screen, self.image), expected)
+            self.screen.read.assert_called_with(self.image, (1158, 681, 87, 21), line=True)
+
+    def test_controller_requires_exact_wheel_read_after_partial_button_label(self):
+        for label, expected in (("功能轮盘LB", True), ("功能轮盘B", False)):
+            self.screen.read.side_effect = [[result("跳跃A"), result("功能轮盘B")], [result(label)]]
+            self.assertEqual(Screen.in_world(self.screen, self.image), expected)

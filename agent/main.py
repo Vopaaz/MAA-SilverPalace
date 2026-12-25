@@ -12,7 +12,7 @@ from silverpalace.windows import enable_dpi_awareness
 def main(identifier: str) -> None:
     enable_dpi_awareness()
     action = GameAction()
-    for name in ("StartGame", *COLLECTION_ACTIONS, "CloseGame"):
+    for name in ("StartGame", *COLLECTION_ACTIONS, "RunTraining", "CloseGame"):
         if not AgentServer.register_custom_action(name, action):
             raise RuntimeError(f"无法注册动作 {name}")
     if not AgentServer.start_up(identifier):

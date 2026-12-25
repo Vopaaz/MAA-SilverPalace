@@ -1,0 +1,139 @@
+{
+    "task": [
+        {
+            "name": "RunTraining",
+            "label": "⚔️ 历练",
+            "group": ["Core"],
+            "entry": "RunTraining",
+            "description": "可重复添加并按顺序执行。精力不足或重案回顾周次数用尽时进入下一项，不补充精力。",
+            "option": ["TrainingMode", "TrainingTier", "TrainingQuantity"],
+            "default_check": false
+        }
+    ],
+    "option": {
+        "TrainingMode": {
+            "type": "select",
+            "label": "培养方式",
+            "default_case": "Fixed",
+            "cases": [
+                { "name": "Fixed", "label": "指定副本", "option": ["TrainingCategory"] },
+                { "name": "Follow", "label": "跟随培养目标", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "" } } } }
+            ]
+        },
+        "TrainingCategory": {
+            "type": "select",
+            "label": "副本分类",
+            "default_case": "Daily",
+            "cases": [
+                { "name": "Daily", "label": "日常筹备", "option": ["TrainingDailyDungeon"] },
+                { "name": "Potential", "label": "潜质探索", "option": ["TrainingPotentialDungeon"] },
+                { "name": "Gear", "label": "行装整顿", "option": ["TrainingGearDungeon"] },
+                { "name": "Method", "label": "手法积累", "option": ["TrainingMethodDungeon"] },
+                { "name": "Case", "label": "重案回顾", "option": ["TrainingCaseDungeon"] }
+            ]
+        },
+        "TrainingDailyDungeon": {
+            "type": "select",
+            "label": "目标副本",
+            "default_case": "Combat",
+            "cases": [
+                { "name": "Combat", "label": "实战锻炼（角色阅历）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "实战锻炼" } } } },
+                { "name": "Motive", "label": "动机分析（动机经验）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "动机分析" } } } },
+                { "name": "Ounce", "label": "资金筹集（盎司）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "资金筹集" } } } }
+            ]
+        },
+        "TrainingPotentialDungeon": {
+            "type": "select",
+            "label": "目标副本",
+            "default_case": "Burn",
+            "cases": [
+                { "name": "Burn", "label": "燃烧实验（燃烧突破材料）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "燃烧实验" } } } },
+                { "name": "Freeze", "label": "凝结实验（凝结突破材料）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "凝结实验" } } } },
+                { "name": "Shock", "label": "电激实验（电激突破材料）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "电激实验" } } } },
+                { "name": "Gravity", "label": "重力实验（重力突破材料）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "重力实验" } } } },
+                { "name": "Radiation", "label": "辐射实验（辐射突破材料）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "辐射实验" } } } },
+                { "name": "Purify", "label": "纯化实验（纯化突破材料）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "纯化实验" } } } },
+                { "name": "Corrode", "label": "腐化实验（腐化突破材料）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "腐化实验" } } } }
+            ]
+        },
+        "TrainingGearDungeon": {
+            "type": "select",
+            "label": "目标副本",
+            "default_case": "Wolf",
+            "cases": [
+                { "name": "Wolf", "label": "狼王的狩猎（火与烬、城市的螺丝）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "狼王的狩猎" } } } },
+                { "name": "Inspector", "label": "督察的管制（嗨，方块杰克、狩猎与被猎）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "督察的管制" } } } },
+                { "name": "Revolt", "label": "乱党的骚动（服务与保护、精英主义）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "乱党的骚动" } } } },
+                { "name": "Barrage", "label": "滚石的炮火（天授君权、生命伪像）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "滚石的炮火" } } } },
+                { "name": "Challenger", "label": "异国的挑战（街头泥土联盟、侍从的准则）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "异国的挑战" } } } },
+                { "name": "Knight", "label": "骑士的决斗（比银河更早的光、医者的宣誓）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "骑士的决斗" } } } },
+                { "name": "Lantern", "label": "飞驰的灯影（百年学术积累、降灵的私语）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "飞驰的灯影" } } } },
+                { "name": "Fugitive", "label": "逃犯的计谋（群花与命运、天生银汤匙）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "逃犯的计谋" } } } }
+            ]
+        },
+        "TrainingMethodDungeon": {
+            "type": "select",
+            "label": "目标副本",
+            "default_case": "Hero",
+            "cases": [
+                { "name": "Hero", "label": "英雄的道路（英雄手法）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "英雄的道路" } } } },
+                { "name": "Guardian", "label": "护卫的刚韧（护卫手法）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "护卫的刚韧" } } } },
+                { "name": "Killer", "label": "凶手的执意（凶手手法）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "凶手的执意" } } } },
+                { "name": "Deceased", "label": "亡者的谕示（亡者手法）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "亡者的谕示" } } } },
+                { "name": "Savior", "label": "救星的援手（救星手法）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "救星的援手" } } } },
+                { "name": "Witness", "label": "证人的裁决（证人手法）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "证人的裁决" } } } }
+            ]
+        },
+        "TrainingCaseDungeon": {
+            "type": "select",
+            "label": "目标副本",
+            "description": "每份消耗 60 精力，所有重案回顾共享每周 3 次领取机会。",
+            "default_case": "Eternity",
+            "cases": [
+                { "name": "Eternity", "label": "永恒与瞬息（瓶中小人胚胎）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "永恒与瞬息" } } } },
+                { "name": "Farewell", "label": "告别与焚毁（不灭的淬火链剑）", "pipeline_override": { "RunTraining": { "attach": { "dungeon": "告别与焚毁" } } } }
+            ]
+        },
+        "TrainingTier": {
+            "type": "select",
+            "label": "难度",
+            "default_case": "HighestUnlocked",
+            "cases": [
+                { "name": "HighestUnlocked", "label": "最高已解锁", "pipeline_override": { "RunTraining": { "attach": { "tier": 0 } } } },
+                { "name": "Tier1", "label": "一阶", "pipeline_override": { "RunTraining": { "attach": { "tier": 1 } } } },
+                { "name": "Tier2", "label": "二阶", "pipeline_override": { "RunTraining": { "attach": { "tier": 2 } } } },
+                { "name": "Tier3", "label": "三阶", "pipeline_override": { "RunTraining": { "attach": { "tier": 3 } } } },
+                { "name": "Tier4", "label": "四阶", "pipeline_override": { "RunTraining": { "attach": { "tier": 4 } } } },
+                { "name": "Tier5", "label": "五阶", "pipeline_override": { "RunTraining": { "attach": { "tier": 5 } } } },
+                { "name": "Tier6", "label": "六阶", "pipeline_override": { "RunTraining": { "attach": { "tier": 6 } } } }
+            ]
+        },
+        "TrainingQuantity": {
+            "type": "select",
+            "label": "领取数量",
+            "description": "按基础奖励计数，一次双倍领取计 2 份。普通历练每份 30 精力，重案回顾每份 60 精力。",
+            "default_case": "Fixed",
+            "cases": [
+                { "name": "Fixed", "label": "指定份数", "option": ["TrainingClaims"] },
+                { "name": "All", "label": "用尽剩余精力", "pipeline_override": { "RunTraining": { "attach": { "claims": 0 } } } }
+            ]
+        },
+        "TrainingClaims": {
+            "type": "input",
+            "label": "份数",
+            "inputs": [
+                {
+                    "name": "claims",
+                    "label": "份数",
+                    "default": "1",
+                    "pipeline_type": "string",
+                    "verify": "^[1-9][0-9]*$",
+                    "pattern_msg": "请填写正整数"
+                }
+            ],
+            "pipeline_override": {
+                "RunTraining": { "attach": { "claims": "{claims}" } }
+            }
+        }
+    }
+}

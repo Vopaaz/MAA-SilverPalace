@@ -27,7 +27,7 @@ class GameSessionTest(unittest.TestCase):
         self.screen.in_world.return_value = True
         self.screen.find_start_button.return_value = None
         self.enterContext(patch.multiple(
-            core, Screen=DEFAULT, monotonic=DEFAULT, sleep=DEFAULT,
+            core, Screen=DEFAULT, Combat=DEFAULT, monotonic=DEFAULT, sleep=DEFAULT,
             find_window=DEFAULT, game_running=DEFAULT, start_launcher=DEFAULT, set_fullscreen=DEFAULT,
         ))
         core.monotonic.side_effect = count(step=0.25)
@@ -91,6 +91,16 @@ class GameSessionTest(unittest.TestCase):
         core.Screen.assert_not_called()
         core.start_launcher.assert_not_called()
 
+    def test_training_failure_restores_original_mode_after_safe_return(self):
+        options = core.TrainingOptions("实战锻炼", None, 1)
+        with patch.object(core, "Training") as training:
+            training.return_value.run.side_effect = RuntimeError("阶级列表变化")
+            self.screen.read.return_value = []
+            with self.assertRaises(core.RecoveredTaskFailure):
+                self.session.run_training(options)
+            training.return_value.combat.restore_pending.assert_called_once_with()
+            self.screen.press_escape.assert_not_called()
+
     def test_stop_before_collection_prevents_connecting_to_game(self):
         self.context.tasker.stopping = True
         for collect in self.collection_tasks.values():
@@ -122,6 +132,7 @@ class GameSessionTest(unittest.TestCase):
         self.launcher_screen.click.assert_not_called()
         self.screen.click.assert_not_called()
         self.assertEqual(self.screen.in_world.call_count, 4)
+        core.Combat.return_value.restore_pending.assert_called_once_with()
 
     def test_start_retries_foreground_even_if_game_is_already_in_world(self):
         self.game.focus_game.side_effect = [False, True]

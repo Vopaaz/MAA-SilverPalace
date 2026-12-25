@@ -7,7 +7,7 @@ import numpy as np
 
 from .navigation import GameNavigator
 from .property_assistance import PropertyAssistance
-from .vision import Point
+from .vision import Point, has_red_badge
 
 
 class IncomeState(Enum):
@@ -19,9 +19,10 @@ def classify_income(labels: set[str]) -> IncomeState | None:
     labels = {"".join(label.split()).replace("：", ":") for label in labels}
     unavailable = labels.intersection({"暂无收益", "暂无可领取收益", "已领取", "今日已领取"})
     cooldown = any(re.fullmatch(r"\d{1,2}:[0-5]\d后可领取收益", label) for label in labels)
+    ready = labels.intersection({"当前可领取", "已达上限"})
     if unavailable or cooldown:
-        return None if "当前可领取" in labels else IncomeState.UNAVAILABLE
-    if "当前可领取" in labels:
+        return None if ready else IncomeState.UNAVAILABLE
+    if ready:
         return IncomeState.READY
     return None
 
@@ -70,7 +71,12 @@ class PropertyIncome:
         if not screen.has_property_title(image):
             return None
         fields = screen.read(image, (126, 60, 180, 32))
-        return classify_income({field.text for field in fields if field.score >= 0.8})
+        labels = {field.text for field in fields if field.score >= 0.8}
+        if not classify_income(labels) and has_red_badge(image, (288, 59, 20, 20)):
+            limit = screen.read(image, (221, 65, 67, 21), line=True)
+            if any(field.text.strip() == "已达上限" and field.score >= 0.9 for field in limit):
+                return classify_income(labels | {"已达上限"})
+        return classify_income(labels)
 
     def claim(self) -> None:
         self.report("发现可领取的地产收益")

@@ -10,6 +10,8 @@ from maa.custom_action import CustomAction
 
 from .core import GameSession
 from .installation import Installation, detect_installation
+from .navigation import RecoveredTaskFailure
+from .training_options import TrainingOptions
 from .windows import find_running_installation
 
 
@@ -43,22 +45,26 @@ class GameAction(CustomAction):
     def __init__(self):
         super().__init__()
         self.installation: Installation | None = None
-        self.unfinished_task: str | None = None
+        self.blocking_task: str | None = None
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         name = argv.custom_action_name
         try:
-            if self.unfinished_task and name not in ("StartGame", self.unfinished_task):
-                raise RuntimeError("前一项任务未完成，已跳过后续任务。")
-            if name != "CloseGame":
-                self.unfinished_task = name
+            if self.blocking_task and name not in ("StartGame", self.blocking_task):
+                raise RuntimeError("本轮任务已停止，已跳过后续任务。")
             with reserve_game():
                 self.execute(context, name, json.loads(argv.custom_action_param))
-            self.unfinished_task = None
+            self.blocking_task = None
             return True
+        except RecoveredTaskFailure as error:
+            self.blocking_task = None
+            report_progress(str(error))
+            return False
         except InterruptedError:
+            self.blocking_task = name
             return False
         except Exception as error:
+            self.blocking_task = self.blocking_task or name
             report_progress(str(error) or type(error).__name__)
             if not context.tasker.stopping:
                 context.tasker.post_stop()
@@ -76,11 +82,16 @@ class GameAction(CustomAction):
             install = Installation.from_path(Path(path.strip())) if path.strip() else detect_installation()
             self.create_session(context, install).start()
             self.installation = install
-        elif name in COLLECTION_ACTIONS:
+        elif name in COLLECTION_ACTIONS or name == "RunTraining":
             install = self.installation or find_running_installation()
             if not install:
                 raise RuntimeError("游戏未运行，请先启动游戏并进入主世界。")
-            COLLECTION_ACTIONS[name](self.create_session(context, install))
+            session = self.create_session(context, install)
+            if name == "RunTraining":
+                data = context.get_node_data(name) or {}
+                session.run_training(TrainingOptions.from_params(data.get("attach", {})))
+            else:
+                COLLECTION_ACTIONS[name](session)
             self.installation = install
         elif name == "CloseGame":
             fullscreen = options.get("fullscreen")

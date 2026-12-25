@@ -9,6 +9,7 @@ from unittest.mock import ANY, DEFAULT, Mock, call, patch
 from agent import main as agent_main
 from silverpalace import actions
 from silverpalace.installation import CLIENT, Installation
+from silverpalace.training_options import TrainingOptions
 
 
 class AgentRegistrationTest(unittest.TestCase):
@@ -47,17 +48,20 @@ class GameActionTest(unittest.TestCase):
     def test_start_collect_and_close_reuse_the_selected_client(self):
         selected = Installation(Path("白银之城") / "Silver Palace" / CLIENT)
         self.resolve_path.return_value = selected
+        self.context.get_node_data.return_value = {"attach": {"dungeon": "护卫的刚韧", "tier": 3, "claims": "2"}}
         self.assertTrue(self.run_action("StartGame", {"client_path": f"  {selected.client}  "}))
         self.assertTrue(self.run_action("CollectPropertyIncome", {}))
+        self.assertTrue(self.run_action("RunTraining", {}))
         self.assertTrue(self.run_action("CollectWarrantRewards", {}))
         self.assertTrue(self.run_action("CollectCityRoamingRewards", {}))
         self.assertTrue(self.run_action("CloseGame", {"fullscreen": False}))
         self.resolve_path.assert_called_once_with(selected.client)
         actions.detect_installation.assert_not_called()
         actions.find_running_installation.assert_not_called()
-        self.assertEqual(actions.GameSession.call_args_list, [call(selected, self.context, ANY)] * 5)
+        self.assertEqual(actions.GameSession.call_args_list, [call(selected, self.context, ANY)] * 6)
         self.assertEqual(self.session.method_calls, [
-            call.start(), call.collect_property_income(), call.collect_warrant_rewards(),
+            call.start(), call.collect_property_income(),
+            call.run_training(TrainingOptions("护卫的刚韧", 3, 2)), call.collect_warrant_rewards(),
             call.collect_city_roaming_rewards(), call.close(False),
         ])
         self.context.tasker.post_stop.assert_not_called()
@@ -72,6 +76,56 @@ class GameActionTest(unittest.TestCase):
 
     def test_collect_alone_uses_only_the_running_game(self):
         self.assert_uses_running_game("CollectPropertyIncome", call.collect_property_income())
+
+    def test_training_alone_uses_current_pipeline_defaults_and_running_game(self):
+        pipeline = Path(__file__).resolve().parents[1] / "assets/resource/pipeline/Core.json"
+        self.context.get_node_data.return_value = json.loads(pipeline.read_bytes())["RunTraining"]
+        self.assert_uses_running_game("RunTraining", call.run_training(TrainingOptions("实战锻炼", None, 1)))
+        self.context.get_node_data.assert_called_once_with("RunTraining")
+
+    def test_repeated_training_reads_each_tasks_own_merged_options(self):
+        self.context.get_node_data.side_effect = [
+            {"attach": {"dungeon": "告别与焚毁", "tier": 4, "claims": "2"}},
+            {"attach": {"dungeon": "", "tier": 0, "claims": "1"}},
+            {"attach": {"dungeon": "资金筹集", "tier": 2, "claims": 0}},
+        ]
+        for _ in range(3):
+            self.assertTrue(self.run_action("RunTraining", {}))
+        self.assertEqual(self.context.get_node_data.call_args_list, [call("RunTraining")] * 3)
+        self.assertEqual(self.session.method_calls, [
+            call.run_training(TrainingOptions("告别与焚毁", 4, 2)),
+            call.run_training(TrainingOptions(None, None, 1)),
+            call.run_training(TrainingOptions("资金筹集", 2, None)),
+        ])
+        actions.find_running_installation.assert_called_once()
+        self.context.tasker.post_stop.assert_not_called()
+
+    def test_missing_or_invalid_training_options_never_start_a_dungeon(self):
+        valid = {"dungeon": "资金筹集", "tier": 3, "claims": "1"}
+        for node in (
+            None, {}, {"attach": None}, {"attach": []}, {"attach": {"tier": 3}},
+            {"attach": {**valid, "claims": "0"}}, {"attach": {**valid, "dungeon": "其他副本"}},
+            {"attach": {**valid, "tier": 7}},
+        ):
+            with self.subTest(node=node):
+                self.action = actions.GameAction()
+                self.context.get_node_data.return_value = node
+                self.assertFalse(self.run_action("RunTraining", valid))
+                self.session.run_training.assert_not_called()
+
+    def test_recovered_training_failure_does_not_block_next_training_task(self):
+        self.context.get_node_data.side_effect = [
+            {"attach": {"dungeon": "永恒与瞬息", "tier": 2, "claims": "1"}},
+            {"attach": {"dungeon": "资金筹集", "tier": 0, "claims": 0}},
+        ]
+        self.session.run_training.side_effect = [actions.RecoveredTaskFailure(), None]
+        self.assertFalse(self.run_action("RunTraining", {}))
+        self.assertTrue(self.run_action("RunTraining", {}))
+        self.assertEqual(self.session.run_training.call_args_list, [
+            call(TrainingOptions("永恒与瞬息", 2, 1)),
+            call(TrainingOptions("资金筹集", None, None)),
+        ])
+        self.context.tasker.post_stop.assert_not_called()
 
     def test_warrant_alone_only_uses_the_running_game(self):
         self.assert_uses_running_game("CollectWarrantRewards", call.collect_warrant_rewards())
@@ -88,7 +142,7 @@ class GameActionTest(unittest.TestCase):
 
     def test_collect_without_running_game_stops_before_start_or_close(self):
         actions.find_running_installation.return_value = None
-        for name in actions.COLLECTION_ACTIONS:
+        for name in (*actions.COLLECTION_ACTIONS, "RunTraining"):
             with self.subTest(task=name):
                 self.action = actions.GameAction()
                 self.context.tasker.post_stop.reset_mock()
@@ -148,13 +202,33 @@ class GameActionTest(unittest.TestCase):
         self.assertFalse(self.run_action("StartGame", {}))
         self.context.tasker.post_stop.assert_called_once()
         self.assert_released()
-        for name in actions.COLLECTION_ACTIONS:
+        for name in (*actions.COLLECTION_ACTIONS, "RunTraining"):
             with self.subTest(task=name):
                 self.assertFalse(self.run_action(name, {}))
         self.assertEqual(self.session.method_calls, [call.start()])
         self.assert_close_blocked_until_retry("StartGame")
 
-    def test_failed_collection_blocks_close_until_successful_retry(self):
+    def test_recovered_collection_keeps_failed_result_and_runs_rest_of_queue(self):
+        self.assertTrue(self.run_action("StartGame", {}))
+        self.session.collect_property_income.side_effect = actions.RecoveredTaskFailure()
+        self.session.collect_warrant_rewards.side_effect = actions.RecoveredTaskFailure()
+        self.assertFalse(self.run_action("CollectPropertyIncome", {}))
+        self.assertFalse(self.run_action("CollectWarrantRewards", {}))
+        self.assertTrue(self.run_action("CollectCityRoamingRewards", {}))
+        self.assertTrue(self.run_action("CloseGame", {"fullscreen": True}))
+        self.session.collect_city_roaming_rewards.assert_called_once()
+        self.session.close.assert_called_once_with(True)
+        self.context.tasker.post_stop.assert_not_called()
+        self.assertEqual(self.events.ReleaseMutex.call_count, 5)
+
+    def test_recovered_roaming_keeps_queued_close(self):
+        self.session.collect_city_roaming_rewards.side_effect = actions.RecoveredTaskFailure()
+        self.assertFalse(self.run_action("CollectCityRoamingRewards", {}))
+        self.assertTrue(self.run_action("CloseGame", {"fullscreen": False}))
+        self.session.close.assert_called_once_with(False)
+        self.context.tasker.post_stop.assert_not_called()
+
+    def test_unrecovered_collection_blocks_close_until_successful_retry(self):
         self.session.collect_property_income.side_effect = [TimeoutError(), None]
         self.assertTrue(self.run_action("StartGame", {}))
         self.assertFalse(self.run_action("CollectPropertyIncome", {}))
@@ -163,7 +237,7 @@ class GameActionTest(unittest.TestCase):
         self.session.collect_warrant_rewards.assert_not_called()
         self.assert_close_blocked_until_retry("CollectPropertyIncome")
 
-    def test_failed_warrant_blocks_close_until_successful_retry(self):
+    def test_unrecovered_warrant_blocks_close_until_successful_retry(self):
         self.session.collect_warrant_rewards.side_effect = [RuntimeError(), None]
         self.assertFalse(self.run_action("CollectWarrantRewards", {}))
         self.context.tasker.post_stop.assert_called_once()
@@ -172,7 +246,7 @@ class GameActionTest(unittest.TestCase):
         self.session.collect_city_roaming_rewards.assert_not_called()
         self.assert_close_blocked_until_retry("CollectWarrantRewards")
 
-    def test_failed_city_roaming_blocks_close_until_successful_retry(self):
+    def test_unrecovered_city_roaming_blocks_close_until_successful_retry(self):
         self.session.collect_city_roaming_rewards.side_effect = [TimeoutError(), None]
         self.assertFalse(self.run_action("CollectCityRoamingRewards", {}))
         self.context.tasker.post_stop.assert_called_once()
@@ -197,6 +271,12 @@ class GameActionTest(unittest.TestCase):
     def test_interrupted_city_roaming_releases_mutex_and_blocks_close(self):
         self.session.collect_city_roaming_rewards.side_effect = InterruptedError()
         self.assert_interrupted_collection_stops_queue("CollectCityRoamingRewards")
+
+    def test_interrupted_training_releases_mutex_and_blocks_close(self):
+        self.context.get_node_data.return_value = {"attach": {"dungeon": "", "tier": 0, "claims": "1"}}
+        self.session.run_training.side_effect = InterruptedError()
+        self.assert_interrupted_collection_stops_queue("RunTraining")
+        self.session.run_training.assert_called_once_with(TrainingOptions(None, None, 1))
 
     def assert_interrupted_collection_stops_queue(self, name):
         self.assertFalse(self.run_action(name, {}))

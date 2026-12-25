@@ -36,6 +36,11 @@ def find_text(results: Iterable[OCRResult], expected: str) -> Point | None:
     return None
 
 
+def requires_reward_selection(fields: Iterable[OCRResult]) -> bool:
+    words = ("".join(field.text.split()) for field in fields if field.score >= 0.6)
+    return any(term in word for word in words for term in ("请选择", "自选", "选择奖励", "任选", "选取"))
+
+
 class Screen:
     def __init__(self, window: Window, context: Context):
         self.window = window
@@ -66,9 +71,14 @@ class Screen:
         return recognition.all_results if recognition else []
 
     def find_launch_button(self) -> Point | None:
+        if not self.window.focus_game():
+            return None
         image = self.capture()
-        width = image.shape[1]
-        return find_text(self.read(image, (width - 430, 480, 430, 240)), "开始游戏")
+        height, width = image.shape[:2]
+        point = find_text(self.read(image, (width - 430, 480, 430, 240)), "开始游戏")
+        if point and self.window.visible_point(point, (width, height), self.window.client_size()) is not None:
+            return point
+        return None
 
     def find_start_button(self, image: np.ndarray) -> Point | None:
         title = self.read(image, (480, 481, 320, 50), line=True)
@@ -82,12 +92,19 @@ class Screen:
 
     def in_world(self, image: np.ndarray) -> bool:
         hud = self.read(image, (1010, 630, 270, 90))
-        return any(find_text(hud, text) for text in ("功能轮盘", "功能轮盘TAB", "功能轮盘LB"))
+        if any(find_text(hud, text) for text in ("功能轮盘", "功能轮盘TAB", "功能轮盘LB")):
+            return True
+        if any(item.text.upper().endswith("TAB") for item in hud):
+            wheel = self.read(image, (1158, 681, 87, 21), line=True)
+            return bool(find_text(wheel, "功能轮盘TAB"))
+        if not find_text(hud, "跳跃A"):
+            return False
+        controls = self.read(image, (1120, 502, 160, 205))
+        return bool(find_text(controls, "功能轮盘LB"))
 
     def find_reward_notice(self, image: np.ndarray) -> Point | None:
         fields = self.read(image, (180, 65, 920, 620))
-        words = ["".join(field.text.split()) for field in fields if field.score >= 0.6]
-        if any(term in word for word in words for term in ("请选择", "自选", "选择奖励", "任选", "选取")):
+        if requires_reward_selection(fields):
             raise RuntimeError("奖励需要手动选择，任务已停止。")
         title = find_text(fields, "已获得")
         close = find_text(fields, "点击空白区域关闭")
@@ -103,6 +120,33 @@ class Screen:
         self.check_target()
         if not self.controller.post_click(*point).wait().succeeded:
             raise RuntimeError("点击未成功，请检查游戏和助手的权限。")
+
+    def swipe(self, start: Point, end: Point) -> None:
+        self.check_target()
+        if not self.controller.post_swipe(*start, *end, 450).wait().succeeded:
+            raise RuntimeError("未能滚动游戏列表。")
+
+    def set_key_pressed(self, key: int, pressed: bool) -> None:
+        self.check_target()
+        send = self.controller.post_key_down if pressed else self.controller.post_key_up
+        if not send(key).wait().succeeded:
+            raise RuntimeError("未能更新游戏按键状态。")
+
+    def turn_camera(self, horizontal: int) -> None:
+        self.check_target()
+        if not self.controller.post_relative_move(horizontal, 0).wait().succeeded:
+            raise RuntimeError("未能转动游戏镜头。")
+
+    def set_attack_pressed(self, pressed: bool) -> None:
+        self.check_target()
+        job = self.controller.post_touch_down(640, 360) if pressed else self.controller.post_touch_up()
+        if not job.wait().succeeded:
+            raise RuntimeError("未能更新普通攻击状态。")
+
+    def click_combat_button(self, contact: int) -> None:
+        self.check_target()
+        if contact not in (1, 2) or not self.controller.post_click(640, 360, contact=contact).wait().succeeded:
+            raise RuntimeError("未能执行战斗鼠标操作。")
 
     def press_escape(self) -> None:
         self.press_key(win32con.VK_ESCAPE, "Esc")

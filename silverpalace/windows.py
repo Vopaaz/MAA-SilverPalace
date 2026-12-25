@@ -122,10 +122,17 @@ class Window:
         return win32gui.GetForegroundWindow() == self.handle
 
     def get_visible_game_point(self, point: tuple[int, int]) -> tuple[int, int] | None:
-        if self.client_size() != TARGET_SIZE or win32gui.GetForegroundWindow() != self.handle:
+        if self.client_size() != TARGET_SIZE:
             return None
-        x = round(point[0] * TARGET_SIZE[0] / RECOGNITION_SIZE[0])
-        y = round(point[1] * TARGET_SIZE[1] / RECOGNITION_SIZE[1])
+        return self.visible_point(point, RECOGNITION_SIZE, TARGET_SIZE)
+
+    def visible_point(
+        self, point: tuple[int, int], image_size: tuple[int, int], client_size: tuple[int, int]
+    ) -> tuple[int, int] | None:
+        if win32gui.GetForegroundWindow() != self.handle:
+            return None
+        x = round(point[0] * client_size[0] / image_size[0])
+        y = round(point[1] * client_size[1] / image_size[1])
         position = win32gui.ClientToScreen(self.handle, (x, y))
         return position if win32gui.WindowFromPoint(position) == self.handle else None
 

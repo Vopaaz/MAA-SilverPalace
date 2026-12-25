@@ -1,12 +1,12 @@
 import unittest
 from itertools import count
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import numpy as np
 from maa.define import OCRResult, Rect
 
-from silverpalace.navigation import GameNavigator
-from silverpalace.vision import Screen
+from silverpalace.navigation import GameNavigator, RecoveredTaskFailure
+from silverpalace.vision import CaptureError, Screen
 from silverpalace.windows import TARGET_SIZE, Window
 
 
@@ -15,10 +15,46 @@ class NavigationTest(unittest.TestCase):
         self.window = Mock(spec=Window)
         self.window.client_size.return_value = TARGET_SIZE
         self.screen = Mock(spec=Screen, window=self.window)
+        self.screen.read.return_value = []
         self.image = np.zeros((720, 1280, 3), dtype=np.uint8)
         self.screen.capture.return_value = self.image
         self.navigator = GameNavigator(self.screen, Mock())
         self.enterContext(patch("silverpalace.navigation.monotonic", side_effect=count(step=0.5)))
+
+    def test_stop_during_combat_releases_both_types_of_input(self):
+        self.navigator.wait.side_effect = [None, InterruptedError(), None, InterruptedError()]
+        with self.assertRaises(InterruptedError):
+            self.navigator.hold_key(ord("W"), 0.35)
+        self.assertEqual(self.screen.set_key_pressed.call_args_list, [call(ord("W"), True), call(ord("W"), False)])
+        with self.assertRaises(InterruptedError):
+            self.navigator.hold_attack(0.75)
+        self.assertEqual(self.screen.set_attack_pressed.call_args_list, [call(True), call(False)])
+
+    def test_hidden_game_blocks_combat_and_swipe(self):
+        self.window.get_visible_game_point.return_value = None
+        for action in (
+            lambda: self.navigator.hold_attack(1),
+            lambda: self.navigator.turn_camera(210),
+            lambda: self.navigator.press_key(ord("F"), "F"),
+            lambda: self.navigator.click_combat_button(2),
+            lambda: self.navigator.swipe_verified((20, 40), (20, 300), lambda image: True),
+        ):
+            with self.assertRaises(RuntimeError):
+                action()
+        self.screen.set_attack_pressed.assert_not_called()
+        self.screen.turn_camera.assert_not_called()
+        self.screen.press_key.assert_not_called()
+        self.screen.click_combat_button.assert_not_called()
+        self.screen.swipe.assert_not_called()
+
+    def test_turn_splits_large_offsets_and_stops_when_focus_is_lost(self):
+        self.navigator.turn_camera(-615)
+        self.assertEqual(self.screen.turn_camera.call_args_list, [call(-260), call(-260), call(-95)])
+        self.window.get_visible_game_point.side_effect = [(640, 360), None]
+        with self.assertRaises(RuntimeError):
+            self.navigator.turn_camera(615)
+        self.assertEqual(self.screen.turn_camera.call_count, 4)
+        self.screen.turn_camera.assert_called_with(260)
 
     def test_menu_entry_requires_another_known_label(self):
         entry = OCRResult(Rect(890, 391, 26, 16), 0.99, "地产")
@@ -121,4 +157,63 @@ class NavigationTest(unittest.TestCase):
     def test_changed_page_before_return_prevents_escape(self):
         with self.assertRaises(RuntimeError):
             self.navigator.return_to_world(lambda image: False)
+        self.screen.press_escape.assert_not_called()
+
+    def test_recovery_from_world_confirms_without_sending_input(self):
+        self.screen.in_world.return_value = True
+        task = Mock(side_effect=TimeoutError("未找到入口"))
+        report = Mock()
+        with self.assertRaises(RecoveredTaskFailure):
+            self.navigator.run_with_recovery(task, Mock(return_value=False), report)
+        task.assert_called_once()
+        self.assertIn("未找到入口", report.call_args.args[0])
+        self.assertEqual(self.screen.in_world.call_count, 3)
+        self.screen.press_escape.assert_not_called()
+        self.screen.click.assert_not_called()
+
+    def test_recovery_leaves_known_task_page_and_confirms_world(self):
+        self.screen.in_world.side_effect = [False, False, True, True, True, True]
+        page = Mock(return_value=True)
+        with self.assertRaises(RecoveredTaskFailure):
+            self.navigator.run_with_recovery(Mock(side_effect=RuntimeError()), page, Mock())
+        self.assertEqual(page.call_count, 2)
+        self.screen.press_escape.assert_called_once()
+        self.screen.click.assert_not_called()
+
+    def test_recovery_exits_known_main_menu_when_entry_was_missing(self):
+        self.screen.in_world.side_effect = [False, False, True, True, True, True]
+        with patch.object(self.navigator, "find_menu_entry", return_value=(903, 383)):
+            self.navigator.recover_world(Mock(return_value=False))
+        self.screen.press_escape.assert_called_once()
+        self.screen.click.assert_not_called()
+
+    def test_recovery_never_dismisses_a_popup_even_with_visible_page_title(self):
+        for text in ("确认", "请选择一种奖励", "自选", "取消", "获得道具", "已获得"):
+            with self.subTest(text=text):
+                self.screen.read.return_value = [OCRResult(Rect(630, 400, 40, 22), 0.99, text)]
+                with self.assertRaises((RuntimeError, TimeoutError)) as caught:
+                    self.navigator.run_with_recovery(Mock(side_effect=TimeoutError()), Mock(return_value=True), Mock())
+                self.assertNotIsInstance(caught.exception, RecoveredTaskFailure)
+        self.screen.press_escape.assert_not_called()
+        self.screen.click.assert_not_called()
+
+    def test_unknown_page_blocks_recovery_without_sending_escape(self):
+        self.screen.in_world.return_value = False
+        with self.assertRaises(TimeoutError):
+            self.navigator.recover_world(Mock(return_value=False))
+        self.screen.press_escape.assert_not_called()
+        self.screen.click.assert_not_called()
+
+    def test_cancellation_or_capture_failure_does_not_attempt_recovery(self):
+        for error in (InterruptedError(), CaptureError()):
+            with self.assertRaises(type(error)):
+                self.navigator.run_with_recovery(Mock(side_effect=error), Mock(), Mock())
+        self.screen.capture.assert_not_called()
+        self.screen.press_escape.assert_not_called()
+
+    def test_cancellation_during_recovery_does_not_send_escape(self):
+        self.screen.in_world.return_value = False
+        self.navigator.wait.side_effect = [None, None, InterruptedError()]
+        with self.assertRaises(InterruptedError):
+            self.navigator.run_with_recovery(Mock(side_effect=TimeoutError()), Mock(return_value=True), Mock())
         self.screen.press_escape.assert_not_called()

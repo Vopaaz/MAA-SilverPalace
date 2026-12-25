@@ -15,6 +15,15 @@ def field(text, box=(65, 22, 54, 18), confidence=0.99):
     return OCRResult(Rect(*box), confidence, text)
 
 
+def record_reward_fields():
+    return [
+        field("获得道具", (592, 140, 96, 30)),
+        field("解锁「真相的通途」可额外获取", (531, 386, 216, 22)),
+        field("解锁「真理的信标」", (458, 640, 128, 20)),
+        field("确认", (735, 641, 32, 19)),
+    ]
+
+
 class WarrantTest(unittest.TestCase):
     def setUp(self):
         self.window = Mock(spec=Window)
@@ -45,6 +54,14 @@ class WarrantTest(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     self.task.switch_to(WarrantTab.CHRONICLES)
         self.screen.click.assert_not_called()
+
+    def test_incomplete_header_needs_a_second_read_of_the_full_title(self):
+        header = [field("探行令"), field("纪事", (69, 40, 39, 22))]
+        self.screen.read.side_effect = [header, [field("侦探行令")]]
+        self.assertEqual(self.task.read_tab(self.image), WarrantTab.CHRONICLES)
+        self.screen.read.assert_called_with(self.image, (67, 22, 60, 18), line=True)
+        self.screen.read.side_effect = [header, [field("探行令")]]
+        self.assertIsNone(self.task.read_tab(self.image))
 
     def test_tab_change_while_hovering_aborts_click(self):
         with patch.object(self.task, "read_tab", side_effect=[WarrantTab.RECORD, None]):
@@ -144,6 +161,51 @@ class WarrantTest(unittest.TestCase):
         for fields in ([title], [close], [title, field("点击空白区域关闭")], [field("已获得"), close]):
             self.screen.read.return_value = fields
             self.assertIsNone(self.screen.find_reward_notice(self.image))
+
+    def test_record_confirmation_requires_all_four_labels_in_position(self):
+        fields = record_reward_fields()
+        self.screen.read.return_value = fields
+        self.assertEqual(self.task.find_record_confirmation(self.image), (751, 650))
+        for index, label in enumerate(fields):
+            with self.subTest(label=label.text):
+                self.screen.read.return_value = fields[:index] + fields[index + 1:]
+                self.assertIsNone(self.task.find_record_confirmation(self.image))
+                self.screen.read.return_value = fields[:index] + [field(label.text)] + fields[index + 1:]
+                self.assertIsNone(self.task.find_record_confirmation(self.image))
+
+    def test_record_confirmation_rejects_purchase_or_selection_prompts(self):
+        for warning in ("确认购买", "自选"):
+            with self.subTest(warning=warning):
+                self.screen.read.return_value = record_reward_fields() + [field(warning, (600, 220, 80, 20))]
+                self.assertIsNone(self.task.find_record_confirmation(self.image))
+
+    def confirm_record_reward(self, hovered_fields):
+        self.screen.find_reward_notice.side_effect = None
+        self.screen.find_reward_notice.return_value = None
+        self.screen.read.side_effect = [record_reward_fields(), hovered_fields]
+        with patch.object(self.task, "read_tab", side_effect=[None, WarrantTab.RECORD]):
+            with patch.object(self.task, "find_claim_button", return_value=None):
+                self.task.confirm_claim(WarrantTab.RECORD)
+
+    def test_record_confirmation_clicks_only_the_right_button_once(self):
+        self.confirm_record_reward(record_reward_fields())
+        self.screen.click.assert_called_once_with((751, 650))
+
+    def test_record_confirmation_rechecks_unlock_label_before_clicking(self):
+        with self.assertRaises(RuntimeError):
+            self.confirm_record_reward([item for item in record_reward_fields() if item.text != "解锁「真理的信标」"])
+        self.window.hover_game_point.assert_called_once_with((751, 650))
+        self.screen.click.assert_not_called()
+
+    def test_resume_record_confirmation_then_recheck_both_tabs(self):
+        self.screen.read.return_value = record_reward_fields()
+        with patch.object(self.task, "confirm_claim") as confirm, patch.object(self.task, "collect_rewards") as collect:
+            with patch.object(self.navigator, "return_to_world") as leave:
+                self.task.collect()
+        confirm.assert_called_once_with(WarrantTab.RECORD)
+        collect.assert_called_once()
+        leave.assert_called_once_with(self.task.has_title)
+        self.screen.press_escape.assert_not_called()
 
     def test_dismisses_only_a_confirmed_reward_notice_once(self):
         notice = [field("已获得", (604, 140, 70, 29)), field("点击空白区域关闭", (578, 648, 122, 22))]

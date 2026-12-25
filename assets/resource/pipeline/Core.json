@@ -23,6 +23,19 @@
             "Node.Action.Failed": "领取地产收益失败"
         }
     },
+    "RunTraining": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "RunTraining",
+        "custom_action_param": {},
+        "attach": { "dungeon": "实战锻炼", "tier": 0, "claims": 1 },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "focus": {
+            "Node.Action.Starting": "正在执行历练",
+            "Node.Action.Failed": "历练未完成"
+        }
+    },
     "CollectWarrantRewards": {
         "recognition": "DirectHit",
         "action": "Custom",

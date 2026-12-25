@@ -5,10 +5,13 @@ from time import monotonic, sleep
 from maa.context import Context
 
 from .city_roaming import CityRoamingRewards
+from .combat import Combat
 from .display import set_fullscreen
 from .installation import Installation
-from .navigation import GameNavigator
+from .navigation import GameNavigator, RecoveredTaskFailure
 from .property_income import PropertyIncome
+from .training import Training
+from .training_options import TrainingOptions
 from .vision import CaptureError, Point, Screen
 from .warrant import WarrantRewards
 from .windows import (
@@ -55,13 +58,28 @@ class GameSession:
         return GameNavigator(self.connect_game(game), self.wait)
 
     def collect_property_income(self) -> None:
-        PropertyIncome(self.create_navigator(), self.report).collect()
+        navigator = self.create_navigator()
+        task = PropertyIncome(navigator, self.report)
+        navigator.run_with_recovery(task.collect, task.is_property_page, self.report)
 
     def collect_warrant_rewards(self) -> None:
-        WarrantRewards(self.create_navigator(), self.report).collect()
+        navigator = self.create_navigator()
+        task = WarrantRewards(navigator, self.report)
+        navigator.run_with_recovery(task.collect, task.has_title, self.report)
 
     def collect_city_roaming_rewards(self) -> None:
-        CityRoamingRewards(self.create_navigator(), self.report).collect()
+        navigator = self.create_navigator()
+        task = CityRoamingRewards(navigator, self.report)
+        navigator.run_with_recovery(task.collect, task.is_roaming, self.report)
+
+    def run_training(self, options: TrainingOptions) -> None:
+        navigator = self.create_navigator()
+        task = Training(navigator, self.report)
+        try:
+            navigator.run_with_recovery(lambda: task.run(options), task.is_recoverable_page, self.report)
+        except RecoveredTaskFailure:
+            task.combat.restore_pending()
+            raise
 
     def launch_from_button(self) -> None:
         if not find_window(self.install, launcher=True):
@@ -142,6 +160,7 @@ class GameSession:
                 world_frames += 1
                 if world_frames >= 2:
                     self.report("已确认进入主世界")
+                    Combat(GameNavigator(screen, self.wait), self.report).restore_pending()
                     return
                 continue
             world_frames = 0

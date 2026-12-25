@@ -2,9 +2,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from maa.define import OCRResult
 
 from .navigation import GameNavigator
-from .vision import Point, find_text, is_same_button
+from .vision import Point, Region, find_text, has_red_badge, is_same_button
 
 
 MILESTONE_ROWS = {20: 458, 40: 400, 60: 343, 80: 285, 100: 228}
@@ -89,14 +90,31 @@ class CityRoamingRewards:
             self.report("暂无可领取的足迹，继续检查左侧奖励")
         self.collect_milestones(progress.steps)
 
+    def read_large_numbers(self, image: np.ndarray, region: Region) -> list[OCRResult]:
+        fields = self.navigator.screen.read(image, region)
+        return [field for field in fields if field.text.isdecimal() and field.box[3] >= 25]
+
     def read_steps(self, image: np.ndarray) -> int | None:
-        fields = self.navigator.screen.read(image, (180, 500, 135, 80))
-        values = [
-            int(field.text) for field in fields
-            if field.score >= 0.9 and field.text.isdecimal() and len(field.text) <= 3 and field.box[3] >= 25
-        ]
-        if len(values) == 1 and values[0] % 10 == 0:
-            return values[0]
+        numbers = self.read_large_numbers(image, (180, 500, 135, 80))
+        if not numbers:
+            return self.read_reset_steps(image)
+        if len(numbers) != 1 or numbers[0].score < 0.9 or len(numbers[0].text) > 3:
+            return None
+        steps = int(numbers[0].text)
+        return steps if steps % 10 == 0 else None
+
+    def read_reset_steps(self, image: np.ndarray) -> int | None:
+        numbers = self.read_large_numbers(image, (185, 495, 130, 96))
+        if len(numbers) != 1 or numbers[0].text != "0":
+            return None
+        x, y, width, height = numbers[0].box
+        if not is_same_button((250, 543), (x + width // 2, y + height // 2)):
+            return None
+        if numbers[0].score >= 0.9:
+            return 0
+        digits = self.navigator.screen.read(image, (227, 520, 44, 46), line=True)
+        if len(digits) == 1 and digits[0].text == "0" and digits[0].score >= 0.95:
+            return 0
         return None
 
     def read_progress(self, image: np.ndarray) -> RoamingProgress | None:
@@ -143,7 +161,11 @@ class CityRoamingRewards:
             marker = find_text(labels, str(level))
             if not marker or not is_same_button((269, y), marker):
                 return None
-            if not has_claimed_checkmark(image, y):
+            claimed = has_claimed_checkmark(image, y)
+            available = has_red_badge(image, (227, y - 21, 16, 16))
+            if claimed == available:
+                return None
+            if available:
                 pending.add(level)
         return frozenset(pending)
 
@@ -160,8 +182,10 @@ class CityRoamingRewards:
             self.report(f"正在领取 {level} 足迹档位奖励")
             self.navigator.click_verified((219, MILESTONE_ROWS[level]), lambda image: pending(image) == remaining)
             self.navigator.wait(1)
-            remaining = self.confirm_milestone(steps, remaining)
-        self.report("已确认领取城中漫游档位奖励")
+            updated = self.confirm_milestone(steps, remaining)
+            claimed = "、".join(map(str, sorted(remaining - updated)))
+            self.report(f"已确认领取 {claimed} 足迹档位奖励")
+            remaining = updated
 
     def confirm_milestone(self, steps: int, previous: frozenset[int]) -> frozenset[int]:
         def read_result(image: np.ndarray) -> frozenset[int] | Point | None:
