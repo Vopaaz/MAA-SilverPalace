@@ -49,6 +49,19 @@
             "Node.Action.Failed": "咖啡工坊未完成"
         }
     },
+    "RunHotel": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "RunHotel",
+        "custom_action_param": {},
+        "attach": { "goal": "weekly", "runs": "all", "wing": "辉煌岁月", "difficulty": "auto", "claims": "off" },
+        "pre_delay": 0,
+        "post_delay": 0,
+        "focus": {
+            "Node.Action.Starting": "正在执行希尔伯特旅馆",
+            "Node.Action.Failed": "希尔伯特旅馆未完成"
+        }
+    },
     "CollectWarrantRewards": {
         "recognition": "DirectHit",
         "action": "Custom",

@@ -1,4 +1,5 @@
 import unittest
+from itertools import count
 from unittest.mock import Mock, call, patch
 
 import numpy as np
@@ -53,7 +54,7 @@ class CoffeeBudgetTest(unittest.TestCase):
         self.nav.wait_for.side_effect = [125, 125, True, 46, True]
         self.task.rewards.claim.side_effect = [80, 44]
         self.task.run(CoffeeOptions(None))
-        self.assertEqual([c.args[0] for c in self.task.orders.play.call_args_list], [50, 22])
+        self.assertEqual(self.task.orders.play.call_args_list, [call(self.task.rewards.is_summary)] * 2)
         self.assertEqual([c.args[1] for c in self.task.rewards.claim.call_args_list], [124, 44])
         self.task.route.leave.assert_called_once()
 
@@ -101,6 +102,20 @@ class CoffeeRewardTest(unittest.TestCase):
             task.claim(CoffeeClaim(2, 2, 1), 6)
         nav.click_verified.assert_not_called()
 
+    def test_full_round_only_claims_the_budgeted_share(self):
+        nav = Mock()
+        task = CoffeeRewards(nav, Mock())
+        task.offer = Mock(side_effect=[CoffeeClaim(2, 3, 280), CoffeeClaim(1, 3, 280)])
+        task.leave = Mock()
+        with patch("silverpalace.coffee_rewards.uniform", return_value=0.65) as jitter:
+            spent = task.claim(CoffeeClaim(3, 3, 280), 2)
+        self.assertEqual(spent, 2)
+        self.assertEqual(jitter.call_args_list, [call(0.43, 0.72)] * 2)
+        self.assertEqual([c.args[0] for c in nav.click_verified.call_args_list], [
+            (530, 350), (530, 350), (865, 658),
+        ])
+        task.leave.assert_called_once_with(CoffeeClaim(1, 3, 280))
+
     def test_exit_requires_coin_amount_and_updated_balance(self):
         paid = [word("营业完成"), word("获得道具"), word("重新挑战"), word("退出", 453, 648),
                 word("4000"), word("276/300+", 1154, 29)]
@@ -126,33 +141,51 @@ class CoffeeOrderTest(unittest.TestCase):
         self.assertEqual(read_ingredients(frame), (INGREDIENTS[4], INGREDIENTS[6]))
         self.assertIsNone(read_bean_and_cup(np.zeros_like(frame)))
 
-    def test_score_excludes_currency_icon_and_checks_digit_count(self):
-        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
-        frame[30:50, 1149:1180] = 255
-        frame[30:50, 1193:1242] = 255
+    def test_no_order_or_score_limit_before_game_summary(self):
         nav = Mock()
         orders = CoffeeOrders(nav, Mock())
-        nav.screen.read.side_effect = [[word("1236")], [word("11236")], [word("1236", score=0.5)]]
-        self.assertEqual(orders.read_score(frame), 1236)
-        self.assertEqual(nav.screen.read.call_args.args[1], (1184, 27, 63, 26))
-        self.assertIsNone(orders.read_score(frame))
-        self.assertIsNone(orders.read_score(frame))
-        self.assertIsNone(orders.read_score(np.zeros_like(frame)))
+        orders.verify_panel = Mock(return_value=True)
+        orders.submit_step = Mock()
+        result = Mock(side_effect=[False, True])
+        steps = [None, *([1, 1, 2] * 60), None]
+        with (
+            patch("silverpalace.coffee_orders.monotonic", side_effect=count(0, 3)),
+            patch("silverpalace.coffee_orders.identify_panel", side_effect=steps),
+            patch("silverpalace.coffee_orders.read_bean_and_cup", return_value=(BEANS[0], CUPS[1])),
+            patch("silverpalace.coffee_orders.read_ingredients", return_value=()),
+        ):
+            orders.play(result)
+        self.assertEqual(orders.submit_step.call_args_list, [call((BEANS[0], CUPS[1]), 1), call((), 2)] * 60)
+        self.assertEqual(result.call_count, 2)
 
-    def test_transient_score_spike_does_not_stop_orders(self):
-        orders = CoffeeOrders(Mock(), Mock())
-        orders.read_score = Mock(side_effect=[11200, 1200, 3110, 3110])
-        self.assertFalse(orders.reached_target(Mock(), 3000))
-        self.assertTrue(orders.reached_target(Mock(), 3000))
+    def test_stalled_order_times_out_without_clicking_again(self):
+        nav = Mock()
+        orders = CoffeeOrders(nav, Mock())
+        orders.verify_panel = Mock(return_value=True)
+        orders.submit_step = Mock()
+        with (
+            patch("silverpalace.coffee_orders.identify_panel", return_value=1),
+            patch("silverpalace.coffee_orders.read_bean_and_cup", return_value=(BEANS[0], CUPS[1])),
+            patch("silverpalace.coffee_orders.monotonic", side_effect=[0, 1, 2, 68]),
+            self.assertRaises(TimeoutError),
+        ):
+            orders.play(Mock())
+        orders.submit_step.assert_called_once()
 
     def test_human_pacing_is_interruptible_and_varies_between_inputs(self):
         nav = Mock()
         orders = CoffeeOrders(nav, Mock())
         orders.click_option = Mock(return_value=True)
-        with patch("silverpalace.coffee_orders.uniform", side_effect=[0.52, 0.23, 0.31, 0.48]):
+        with patch("silverpalace.coffee_orders.uniform", side_effect=[0.52, 0.28, 0.41, 0.48]) as jitter:
             orders.submit_step((BEANS[0], CUPS[0]), 1)
-        self.assertEqual(nav.wait.call_args_list, [call(0.52), call(0.23), call(0.31), call(0.48)])
+        self.assertEqual(jitter.call_args_list, [
+            call(0.43, 0.77), call(0.27, 0.53), call(0.27, 0.53), call(0.45, 0.75),
+        ])
+        self.assertEqual(nav.wait.call_args_list, [call(0.52), call(0.28), call(0.41), call(0.48)])
         self.assertEqual(orders.click_option.call_args_list, [call(BEANS[0], 1), call(CUPS[0], 1), call(NEXT, 1)])
+        with patch("silverpalace.coffee_orders.uniform", return_value=0.51) as jitter:
+            orders.submit_step((), 2)
+        self.assertEqual(jitter.call_args_list, [call(0.33, 0.63), call(0.45, 0.75)])
         nav.wait.side_effect = InterruptedError()
         orders.click_option.reset_mock()
         with self.assertRaises(InterruptedError):

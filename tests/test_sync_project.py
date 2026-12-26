@@ -78,6 +78,7 @@ class CoreProjectBindingsTest(unittest.TestCase):
             ("CollectPropertyIncome", False),
             ("RunTraining", False),
             ("RunCoffeeWorkshop", False),
+            ("RunHotel", False),
             ("CollectWarrantRewards", False),
             ("CollectCityRoamingRewards", False),
             ("CloseGame", False),
@@ -131,6 +132,19 @@ class CoreProjectBindingsTest(unittest.TestCase):
         amount = self.options[fixed["option"][0]]
         self.assertEqual(amount["inputs"][0]["default"], "20")
         self.assertEqual(amount["pipeline_override"]["RunCoffeeWorkshop"]["attach"], {"limit": "{limit}"})
+
+    def test_hotel_goal_controls_run_and_energy_options(self):
+        task = next(task for task in self.tasks if task["name"] == "RunHotel")
+        self.assertFalse(task["default_check"])
+        self.assertEqual(task["option"], ["HotelGoal", "HotelWing", "HotelDifficulty"])
+        weekly, books = self.options["HotelGoal"]["cases"]
+        self.assertEqual(weekly["option"], ["HotelRuns", "HotelBonus"])
+        self.assertEqual(books["option"], ["HotelEnergy"])
+        self.assertEqual(self.options["HotelBonus"]["default_case"], "No")
+        self.assertEqual(self.options["HotelRuns"]["default_case"], "All")
+        self.assertEqual(self.pipeline["RunHotel"]["attach"], {
+            "goal": "weekly", "runs": "all", "wing": "辉煌岁月", "difficulty": "auto", "claims": "off",
+        })
 
     def test_training_options_match_the_supported_catalogue(self):
         task = next(task for task in self.tasks if task["name"] == "RunTraining")

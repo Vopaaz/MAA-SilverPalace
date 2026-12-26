@@ -3,6 +3,8 @@ from itertools import count
 from pathlib import Path
 from unittest.mock import DEFAULT, Mock, patch
 
+from maa.define import OCRResult, Rect
+
 from silverpalace import core
 from silverpalace.installation import CLIENT, Installation
 
@@ -26,6 +28,7 @@ class GameSessionTest(unittest.TestCase):
         self.screen.capture.return_value.shape = (720, 1280, 3)
         self.screen.in_world.return_value = True
         self.screen.find_start_button.return_value = None
+        self.screen.read.return_value = []
         self.enterContext(patch.multiple(
             core, Screen=DEFAULT, Combat=DEFAULT, monotonic=DEFAULT, sleep=DEFAULT,
             find_window=DEFAULT, game_running=DEFAULT, start_launcher=DEFAULT, set_fullscreen=DEFAULT,
@@ -184,6 +187,26 @@ class GameSessionTest(unittest.TestCase):
         self.assertEqual(self.screen.click.call_count, 3)
         self.game.request_close.assert_not_called()
         core.set_fullscreen.assert_not_called()
+
+    def test_wake_then_normal_start_then_world(self):
+        self.screen.in_world.side_effect = lambda image: self.screen.click.call_count >= 2
+        self.screen.find_start_button.side_effect = lambda image: (640, 506) if self.screen.click.called else None
+        self.screen.read.return_value = [
+            OCRResult(Rect(501, 281, 264, 98), 0.76, "白银之城"),
+            *(OCRResult(Rect(1221, y, 31, 19), 0.99, name)
+              for name, y in (("公告", 170), ("设置", 236), ("登出", 303), ("修复", 373), ("退出", 653))),
+        ]
+        self.session.start()
+        self.game.hover_game_point.assert_called_once_with((640, 506))
+        self.assertEqual([c.args[0] for c in self.screen.click.call_args_list], [(640, 425), (640, 506)])
+        core.Combat.return_value.restore_pending.assert_called_once_with()
+
+    def test_update_covers_start_button_after_hover(self):
+        self.screen.in_world.side_effect = [False, True, True]
+        self.screen.find_start_button.return_value = (640, 506)
+        self.screen.read.return_value = [OCRResult(Rect(500, 310, 280, 25), 0.96, "请重新启动游戏")]
+        self.session.start()
+        self.screen.click.assert_not_called()
 
     def test_title_disappearing_after_hover_prevents_click(self):
         self.screen.in_world.side_effect = [False, True, True]

@@ -108,9 +108,11 @@ class CoffeeRewards:
         limit = min(remaining, offer.balance) // POINTS_PER_SHARE
         if limit < 1:
             raise RuntimeError("剩余空闲行程不足一份，未领取。")
+        if offer.shares > limit:
+            self.report(f"本轮可领 {offer.shares} 份，按剩余点数调整为 {limit} 份")
         for _ in range(offer.shares - limit):
             self.navigator.click_verified((530, 350), lambda image: self.offer(image) == offer)
-            self.navigator.wait(uniform(0.38, 0.57))
+            self.navigator.wait(uniform(0.43, 0.72))
             updated = self.offer(self.navigator.capture())
             if updated != CoffeeClaim(offer.shares - 1, offer.total, offer.balance):
                 raise RuntimeError("未确认减少后的领取份数，未领取。")

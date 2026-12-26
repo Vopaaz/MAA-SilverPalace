@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from .coffee_orders import CoffeeOrders
-from .coffee_rewards import MAX_SHARES, POINTS_PER_SHARE, CoffeeRewards
+from .coffee_rewards import POINTS_PER_SHARE, CoffeeRewards
 from .coffee_route import CoffeeRoute
 from .navigation import GameNavigator
 
@@ -56,12 +56,12 @@ class CoffeeWorkshop:
 
     def run_round(self, remaining: int) -> int:
         balance = self.navigator.wait_for(self.route.balance, "无法确认本轮空闲行程。")
-        shares = min(MAX_SHARES, min(balance, remaining) // POINTS_PER_SHARE)
-        if not shares:
+        budget = min(balance, remaining)
+        if budget < POINTS_PER_SHARE:
             raise RuntimeError("可用空闲行程已改变。")
         self.route.start()
-        self.orders.play(shares, self.rewards.is_summary)
+        self.orders.play(self.rewards.is_summary)
         offer = self.rewards.advance()
-        spent = self.rewards.claim(offer, min(remaining, balance)) if offer else 0
+        spent = self.rewards.claim(offer, budget) if offer else 0
         self.navigator.wait_for(lambda image: self.route.is_workshop(image) or None, "结算后未返回咖啡工坊。", 20)
         return spent

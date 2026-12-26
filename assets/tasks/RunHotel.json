@@ -1,0 +1,126 @@
+{
+    "task": [
+        {
+            "name": "RunHotel",
+            "label": "🏨 希尔伯特旅馆",
+            "group": ["Core"],
+            "entry": "RunHotel",
+            "description": "使用旅馆已配置的阵容。周积分满后只领取报酬。刷取启示时按精力用量领取住宿激励，沿用游戏内的启示选择，不补充精力。",
+            "option": ["HotelGoal", "HotelWing", "HotelDifficulty"],
+            "default_check": false
+        }
+    ],
+    "option": {
+        "HotelGoal": {
+            "type": "select",
+            "label": "任务目标",
+            "default_case": "Weekly",
+            "cases": [
+                {
+                    "name": "Weekly",
+                    "label": "刷取并领取每周报酬",
+                    "option": ["HotelRuns", "HotelBonus"],
+                    "pipeline_override": {"RunHotel": {"attach": {"goal": "weekly"}}}
+                },
+                {
+                    "name": "Books",
+                    "label": "刷取启示",
+                    "option": ["HotelEnergy"],
+                    "pipeline_override": {"RunHotel": {"attach": {"goal": "books", "runs": "all"}}}
+                }
+            ]
+        },
+        "HotelRuns": {
+            "type": "select",
+            "label": "局数",
+            "default_case": "All",
+            "cases": [
+                {"name": "All", "label": "无上限", "pipeline_override": {"RunHotel": {"attach": {"runs": "all"}}}},
+                {"name": "Fixed", "label": "指定局数", "option": ["HotelRunCount"]}
+            ]
+        },
+        "HotelRunCount": {
+            "type": "input",
+            "label": "局数上限",
+            "inputs": [
+                {
+                    "name": "runs",
+                    "label": "局数上限",
+                    "default": "1",
+                    "pipeline_type": "string",
+                    "verify": "^[1-9][0-9]{0,3}$",
+                    "pattern_msg": "请填写 1 至 9999 的整数"
+                }
+            ],
+            "pipeline_override": {"RunHotel": {"attach": {"runs": "{runs}"}}}
+        },
+        "HotelWing": {
+            "type": "select",
+            "label": "旅馆层级",
+            "default_case": "Golden",
+            "cases": [
+                {"name": "Golden", "label": "辉煌岁月", "pipeline_override": {"RunHotel": {"attach": {"wing": "辉煌岁月"}}}},
+                {"name": "Whispers", "label": "窃语与秘辛", "pipeline_override": {"RunHotel": {"attach": {"wing": "窃语与秘辛"}}}},
+                {"name": "Modern", "label": "摩登时代", "pipeline_override": {"RunHotel": {"attach": {"wing": "摩登时代"}}}}
+            ]
+        },
+        "HotelDifficulty": {
+            "type": "select",
+            "label": "难度",
+            "default_case": "Auto",
+            "cases": [
+                {"name": "Auto", "label": "自动选择", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "auto"}}}},
+                {"name": "Lowest", "label": "最低难度", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "lowest"}}}},
+                {"name": "Highest", "label": "最高已解锁", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "highest"}}}},
+                {"name": "Fixed", "label": "指定难度", "option": ["HotelLevel"]}
+            ]
+        },
+        "HotelLevel": {
+            "type": "select",
+            "label": "指定难度",
+            "default_case": "Level1",
+            "cases": [
+                {"name": "Level1", "label": "难度 Ⅰ", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "1"}}}},
+                {"name": "Level2", "label": "难度 Ⅱ", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "2"}}}},
+                {"name": "Level3", "label": "难度 Ⅲ", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "3"}}}},
+                {"name": "Level4", "label": "难度 Ⅳ", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "4"}}}},
+                {"name": "Level5", "label": "难度 Ⅴ", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "5"}}}},
+                {"name": "Level6", "label": "难度 Ⅵ", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "6"}}}}
+            ]
+        },
+        "HotelBonus": {
+            "type": "switch",
+            "label": "领取住宿激励",
+            "description": "每份消耗 60 精力。用量只限制领奖，周积分满或达到局数上限时结束。",
+            "default_case": "No",
+            "cases": [
+                {"name": "Yes", "label": "开启", "option": ["HotelEnergy"]},
+                {"name": "No", "label": "关闭", "pipeline_override": {"RunHotel": {"attach": {"claims": "off"}}}}
+            ]
+        },
+        "HotelEnergy": {
+            "type": "select",
+            "label": "精力用量",
+            "default_case": "Fixed",
+            "cases": [
+                {"name": "Fixed", "label": "指定份数", "option": ["HotelClaims"]},
+                {"name": "All", "label": "用尽剩余精力", "pipeline_override": {"RunHotel": {"attach": {"claims": "all"}}}}
+            ]
+        },
+        "HotelClaims": {
+            "type": "input",
+            "label": "领取份数",
+            "inputs": [
+                {
+                    "name": "claims",
+                    "label": "领取份数",
+                    "default": "1",
+                    "pipeline_type": "string",
+                    "verify": "^[1-9][0-9]{0,3}$",
+                    "pattern_msg": "请填写 1 至 9999 的整数"
+                }
+            ],
+            "pipeline_override": {"RunHotel": {"attach": {"claims": "{claims}"}}}
+        }
+    }
+}

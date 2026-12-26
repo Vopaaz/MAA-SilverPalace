@@ -9,6 +9,7 @@ from unittest.mock import ANY, DEFAULT, Mock, call, patch
 from agent import main as agent_main
 from silverpalace import actions
 from silverpalace.coffee_workshop import CoffeeOptions
+from silverpalace.hotel.options import HotelOptions
 from silverpalace.installation import CLIENT, Installation
 from silverpalace.training_options import TrainingOptions
 
@@ -92,6 +93,13 @@ class GameActionTest(unittest.TestCase):
         self.context.get_node_data.return_value = json.loads(pipeline.read_bytes())["RunTraining"]
         self.assert_uses_running_game("RunTraining", call.run_training(TrainingOptions("实战锻炼", None, 1)))
         self.context.get_node_data.assert_called_once_with("RunTraining")
+
+    def test_hotel_uses_current_task_options_and_existing_game(self):
+        self.context.get_node_data.return_value = {
+            "attach": {"goal": "books", "runs": "all", "wing": "摩登时代", "difficulty": "highest", "claims": "2"}
+        }
+        self.assert_uses_running_game("RunHotel", call.run_hotel(HotelOptions(False, None, "摩登时代", "highest", 2)))
+        self.context.get_node_data.assert_called_once_with("RunHotel")
 
     def test_repeated_training_reads_each_tasks_own_merged_options(self):
         self.context.get_node_data.side_effect = [

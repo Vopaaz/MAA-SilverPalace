@@ -10,6 +10,7 @@ from maa.custom_action import CustomAction
 
 from .coffee_workshop import CoffeeOptions
 from .core import GameSession
+from .hotel.options import HotelOptions
 from .installation import Installation, detect_installation
 from .navigation import RecoveredTaskFailure
 from .training_options import TrainingOptions
@@ -83,7 +84,7 @@ class GameAction(CustomAction):
             install = Installation.from_path(Path(path.strip())) if path.strip() else detect_installation()
             self.create_session(context, install).start()
             self.installation = install
-        elif name in COLLECTION_ACTIONS or name in ("RunTraining", "RunCoffeeWorkshop"):
+        elif name in COLLECTION_ACTIONS or name in ("RunTraining", "RunCoffeeWorkshop", "RunHotel"):
             install = self.installation or find_running_installation()
             if not install:
                 raise RuntimeError("游戏未运行，请先启动游戏并进入主世界。")
@@ -94,6 +95,9 @@ class GameAction(CustomAction):
             elif name == "RunCoffeeWorkshop":
                 data = context.get_node_data(name) or {}
                 session.run_coffee_workshop(CoffeeOptions.from_params(data.get("attach", {})))
+            elif name == "RunHotel":
+                data = context.get_node_data(name) or {}
+                session.run_hotel(HotelOptions.from_params(data.get("attach", {})))
             else:
                 COLLECTION_ACTIONS[name](session)
             self.installation = install

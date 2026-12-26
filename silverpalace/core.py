@@ -8,9 +8,12 @@ from .city_roaming import CityRoamingRewards
 from .coffee_workshop import CoffeeOptions, CoffeeWorkshop
 from .combat import Combat
 from .display import set_fullscreen
+from .hotel.options import HotelOptions
+from .hotel.task import Hotel
 from .installation import Installation
 from .navigation import GameNavigator, RecoveredTaskFailure
 from .property_income import PropertyIncome
+from .title import TitleWake, has_title_notice
 from .training import Training
 from .training_options import TrainingOptions
 from .vision import CaptureError, Point, Screen
@@ -78,11 +81,19 @@ class GameSession:
         task = CoffeeWorkshop(navigator, self.report)
         navigator.run_with_recovery(lambda: task.run(options), task.route.is_recoverable, self.report)
 
+    def run_hotel(self, options: HotelOptions) -> None:
+        navigator = self.create_navigator()
+        task = Hotel(navigator, self.report)
+        self.run_combat_task(navigator, task, lambda: task.run(options))
+
     def run_training(self, options: TrainingOptions) -> None:
         navigator = self.create_navigator()
         task = Training(navigator, self.report)
+        self.run_combat_task(navigator, task, lambda: task.run(options))
+
+    def run_combat_task(self, navigator: GameNavigator, task: Hotel | Training, run: Callable[[], None]) -> None:
         try:
-            navigator.run_with_recovery(lambda: task.run(options), task.is_recoverable_page, self.report)
+            navigator.run_with_recovery(run, task.is_recoverable_page, self.report)
         except RecoveredTaskFailure:
             task.combat.restore_pending()
             raise
@@ -149,6 +160,7 @@ class GameSession:
         screen = self.connect_game(game)
         GameNavigator(screen, self.wait).wait_for_foreground(self.report)
         self.report("等待标题界面或主世界")
+        wake = TitleWake(self.wait, self.report)
         deadline = monotonic() + 600
         clicks = 0
         world_frames = 0
@@ -159,10 +171,12 @@ class GameSession:
             except CaptureError:
                 image = None
             if image is None or image.shape[:2] != RECOGNITION_SIZE[::-1]:
+                wake.reset_idle()
                 screen = self.connect_game(game)
                 world_frames = 0
                 continue
             if screen.in_world(image):
+                wake.reset_idle()
                 world_frames += 1
                 if world_frames >= 2:
                     self.report("已确认进入主世界")
@@ -171,8 +185,12 @@ class GameSession:
                 continue
             world_frames = 0
             point = screen.find_start_button(image)
-            if point and self.click_start(screen, point, clicks):
-                clicks += 1
+            if point:
+                wake.reset_idle()
+                if self.click_start(screen, point, clicks):
+                    clicks += 1
+            elif not clicks:
+                wake.observe(screen, image, monotonic())
         raise TimeoutError("等待主世界超时，请检查是否有登录、更新或其他提示。")
 
     def click_start(self, screen: Screen, point: Point, clicks: int) -> bool:
@@ -193,7 +211,7 @@ class GameSession:
         if image.shape[:2] != RECOGNITION_SIZE[::-1]:
             return False
         confirmed = screen.find_start_button(image)
-        if not confirmed:
+        if not confirmed or has_title_notice(screen.read(image, (0, 0, *RECOGNITION_SIZE))):
             return False
         self.wait()
         if screen.window.get_visible_game_point(confirmed) is None:
