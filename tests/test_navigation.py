@@ -104,6 +104,14 @@ class NavigationTest(unittest.TestCase):
         self.screen.press_escape.assert_not_called()
         self.screen.click.assert_not_called()
 
+    def test_temporary_focus_loss_survives_the_first_timeout_without_input(self):
+        report = Mock()
+        self.window.focus_game.side_effect = [False] * 36 + [True]
+        self.navigator.wait_for_foreground(report)
+        self.assertEqual(report.call_count, 2)
+        self.screen.press_escape.assert_not_called()
+        self.screen.click.assert_not_called()
+
     def test_hover_requires_fresh_confirmation(self):
         with self.assertRaises(RuntimeError):
             self.navigator.click_verified((900, 380), lambda image: False)

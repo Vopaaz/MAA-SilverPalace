@@ -9,7 +9,7 @@ from maa.define import OCRResult
 from .city_roaming import CityRoamingRewards
 from .navigation import GameNavigator
 from .training_options import DUNGEON_CATEGORIES
-from .vision import Point, find_text, is_same_button
+from .vision import Point, find_text, is_same_button, read_resource_balance
 
 
 CATEGORY_ROWS = {"培养目标": 215, "日常筹备": 280, "潜质探索": 345, "行装整顿": 410, "手法积累": 475, "重案回顾": 540}
@@ -116,11 +116,7 @@ class TrainingPages:
 
     def read_energy(self, image: np.ndarray) -> int | None:
         fields = self.navigator.screen.read(image, (1000, 10, 145, 55))
-        values = [
-            int(match[1]) for item in fields
-            if item.score >= 0.9 and (match := re.fullmatch(r"(\d{1,3})/240\+?", "".join(item.text.split())))
-        ]
-        return values[0] if len(values) == 1 else None
+        return read_resource_balance(fields, 240)
 
     def find_tab(self, image: np.ndarray) -> Point | None:
         if not CityRoamingRewards(self.navigator, self.report).find_tab(image):

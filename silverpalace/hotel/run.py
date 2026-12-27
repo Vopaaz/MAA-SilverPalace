@@ -34,7 +34,8 @@ def can_move(fields: Fields) -> bool:
     if has_room_objective(fields):
         return True
     hud = "进度" in words or read_room(fields) is not None or "层级难度" in words
-    return hud and any(term in words for term in ("跳跃", "冲刺", "缓行", "恢复生命值"))
+    running = any(c.label.startswith("奔跑") for c in locate(fields, 1120, 500, 1270, 695))
+    return hud and (running or any(term in words for term in ("跳跃", "冲刺", "缓行", "恢复生命值")))
 
 
 def has_room_objective(fields: Fields) -> bool:

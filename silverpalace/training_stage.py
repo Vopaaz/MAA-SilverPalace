@@ -46,7 +46,10 @@ def read_tiers(fields: list[OCRResult], dungeon: str) -> tuple[Tier, ...]:
 
 
 def find_enter(fields: list[OCRResult]) -> Point | None:
-    return find_button(fields, ("进入历练", "开始历练", "进入挑战", "开始挑战"), left=700, top=450)
+    button = find_button(fields, ("进入历练", "开始历练", "进入挑战", "开始挑战"), left=700, top=450)
+    if button and abs(button[0] - 1112) <= 18 and abs(button[1] - 658) <= 5:
+        return 1112, 658
+    return button
 
 
 @dataclass
@@ -56,9 +59,9 @@ class TrainingStage:
 
     def read_preview(self, image: np.ndarray, dungeon: str) -> list[OCRResult]:
         fields = self.navigator.screen.read(image, (0, 0, 1280, 720))
-        check_training_prompt(fields)
         if not matches_dungeon(fields, dungeon) or not find_enter(fields):
             return []
+        check_training_prompt(fields, dungeon_details=True)
         words = read_words(fields)
         if not any(word.rstrip("：:") == "奖励预览" for word in words):
             return []
@@ -135,8 +138,24 @@ class TrainingStage:
             nav.click_verified(chosen.point, still_available)
             nav.wait(0.7)
         button = nav.wait_for(selected, "未确认所选阶级或精力消耗，未进入历练。")
-        nav.click_verified(button, lambda image: is_same_button(button, selected(image)))
+        self.start_challenge(button, selected)
         return True
+
+    def start_challenge(self, button: Point, selected: Callable[[np.ndarray], Point | None]) -> None:
+        nav = self.navigator
+
+        def same_preview(image: np.ndarray) -> bool:
+            return is_same_button(button, selected(image))
+
+        nav.click_verified(button, same_preview)
+        nav.wait(1.6)
+        if not same_preview(nav.capture()):
+            return
+        self.report("仍在同一历练预览页，重新核对后再尝试进入一次")
+        nav.click_verified(button, same_preview)
+        nav.wait(2)
+        if same_preview(nav.capture()):
+            raise RuntimeError("仍停留在历练预览页，未开始战斗。")
 
     def ready_preview(self, image: np.ndarray, dungeon: str, weekly: bool) -> list[OCRResult] | None:
         fields = self.read_preview(image, dungeon)

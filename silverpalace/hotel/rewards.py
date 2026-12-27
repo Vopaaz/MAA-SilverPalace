@@ -5,7 +5,7 @@ import numpy as np
 
 from ..navigation import GameNavigator
 from ..training_pages import read_near
-from ..vision import find_text, requires_reward_selection
+from ..vision import find_text, read_resource_balance, requires_reward_selection
 from .options import ENERGY_COST, WEEKLY_MAX
 from .rooms import Fields, check_notice, locate
 
@@ -58,13 +58,10 @@ def read_offer(fields: Fields) -> int | None:
         if item.score >= 0.85 and 510 < item.box[0] < 855 and 475 < item.box[1] < 520
         and (match := re.fullmatch(r"[xX×](\d+)", "".join(item.text.split())))
     ]
-    amounts = [
-        int(match[1]) for item in fields if item.score >= 0.9 and item.box[0] > 1090 and item.box[1] < 65
-        and (match := re.fullmatch(r"(\d{1,3})/240\+?", "".join(item.text.split())))
-    ]
-    if costs == [ENERGY_COST, ENERGY_COST * 2] and len(amounts) == 1:
-        return amounts[0]
-    return None
+    if costs != [ENERGY_COST, ENERGY_COST * 2]:
+        return None
+    header = (item for item in fields if item.box[0] > 1090 and item.box[1] < 65)
+    return read_resource_balance(header, 240)
 
 
 @dataclass

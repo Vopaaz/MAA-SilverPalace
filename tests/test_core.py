@@ -33,6 +33,7 @@ class GameSessionTest(unittest.TestCase):
             core, Screen=DEFAULT, Combat=DEFAULT, monotonic=DEFAULT, sleep=DEFAULT,
             find_window=DEFAULT, game_running=DEFAULT, start_launcher=DEFAULT, set_fullscreen=DEFAULT,
         ))
+        core.Combat.return_value.read_original_mode.return_value = None
         core.monotonic.side_effect = count(step=0.25)
         core.game_running.return_value = True
         core.find_window.side_effect = self.find_window
@@ -142,6 +143,41 @@ class GameSessionTest(unittest.TestCase):
         self.session.start()
         self.assertEqual(self.game.focus_game.call_count, 2)
         self.screen.click.assert_not_called()
+
+    def test_start_exits_verified_interrupted_map_before_restoring_combat(self):
+        core.Combat.return_value.read_original_mode.return_value = "经典模式"
+        fields = [
+            OCRResult(Rect(944, 29, 85, 23), 0.99, "纯化实验"),
+            OCRResult(Rect(914, 174, 324, 19), 0.99, "所以，带上你的反应釜去战斗、去实验吧，你"),
+            OCRResult(Rect(924, 506, 80, 15), 0.99, "可获得奖励："),
+            OCRResult(Rect(1026, 604, 114, 18), 0.99, "消耗精力：30"),
+            OCRResult(Rect(1052, 648, 64, 20), 0.99, "快速移动"),
+        ]
+        training = [
+            OCRResult(Rect(70, 22, 48, 14), 0.99, "待办事项"),
+            OCRResult(Rect(70, 41, 38, 22), 0.99, "历练"),
+            OCRResult(Rect(197, 203, 52, 17), 0.99, "培养目标"),
+            OCRResult(Rect(202, 271, 52, 17), 0.99, "日常筹备"),
+            OCRResult(Rect(201, 337, 52, 17), 0.99, "潜质探索"),
+        ]
+        for pages in ([fields], [fields, training], [training]):
+            with self.subTest(page_count=len(pages)):
+                self.screen.press_escape.reset_mock()
+                restore = core.Combat.return_value.restore_pending
+                restore.reset_mock()
+                self.screen.read.side_effect = lambda *_: [*pages, []][self.screen.press_escape.call_count]
+                self.screen.in_world.side_effect = lambda *_: self.screen.press_escape.call_count == len(pages)
+                self.session.start()
+                self.assertEqual(self.screen.press_escape.call_count, len(pages))
+                self.screen.click.assert_not_called()
+                restore.assert_called_once_with()
+
+    def test_start_never_closes_the_map_without_a_recovery_record(self):
+        self.screen.in_world.side_effect = [False, True, True]
+        with patch.object(core.TrainingRoute, "leave_interrupted_map") as leave:
+            self.session.start()
+            leave.assert_not_called()
+        self.screen.press_escape.assert_not_called()
 
     def test_capture_error_resets_world_confirmation_after_reconnecting(self):
         image = self.screen.capture.return_value

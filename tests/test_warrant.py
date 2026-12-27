@@ -129,6 +129,41 @@ class WarrantTest(unittest.TestCase):
             self.assertIs(self.task.read_result(self.image, WarrantTab.CHRONICLES), True)
         self.screen.click.assert_not_called()
 
+    def test_full_weekly_experience_skips_chronicles_but_claims_record(self):
+        self.image[15:23, 611:620] = (30, 61, 239)
+        chronicles = [field("侦探行令"), field("纪事")]
+        record = [field("侦探行令"), field("行录")]
+        claim = [field("一键收取", (895, 642, 80, 30))]
+        limit = [field("本周经验上限：12000/12000", (945, 169, 153, 14))]
+        self.screen.read.side_effect = [
+            chronicles, chronicles, limit,
+            chronicles, chronicles, record, record,
+            record, claim, record, claim, [], record, [],
+        ]
+        self.task.collect_rewards()
+        self.assertEqual(self.screen.click.call_args_list, [call((531, 42)), call((935, 657))])
+
+    def test_limit_notice_resolves_persistent_button_only_on_chronicles(self):
+        notice = field("已达本周经验上限", (583, 94, 121, 20))
+        claim = field("一键收取", (895, 642, 80, 30))
+        for tab in WarrantTab:
+            self.screen.read.return_value = [field("侦探行令"), field(tab.value), claim, notice]
+            expected = True if tab == WarrantTab.CHRONICLES else None
+            self.assertIs(self.task.read_result(self.image, tab), expected)
+        self.screen.click.assert_not_called()
+
+    def test_weekly_limit_needs_reliable_position_and_full_counter(self):
+        counter = (944, 165, 155, 20)
+        for item in (
+            field("本周经验上限：11900/12000", counter),
+            field("本周经验上限：0/0", counter),
+            field("本周经验上限：12000/12000", counter, 0.7),
+            field("本周经验上限：12000/12000"),
+            field("已达本周经验上限", counter),
+        ):
+            self.screen.read.return_value = [item]
+            self.assertFalse(self.task.reached_weekly_limit(self.image))
+
     def test_unconfirmed_claim_is_not_repeated_or_dismissed(self):
         with patch.object(self.task, "read_tab", return_value=WarrantTab.RECORD):
             with patch.object(self.task, "find_claim_button", return_value=(930, 658)):
@@ -238,7 +273,7 @@ class WarrantTest(unittest.TestCase):
         claim = [field("一键收取", (895, 642, 80, 30))]
         self.screen.read.side_effect = [
             record, record, chronicles, chronicles,
-            chronicles, claim, chronicles, claim, [], chronicles, [],
+            chronicles, [], claim, chronicles, claim, [], chronicles, [],
             chronicles, chronicles, record, record,
             record, claim, record, claim, [], record, [],
         ]

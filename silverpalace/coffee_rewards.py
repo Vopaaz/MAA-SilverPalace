@@ -7,7 +7,7 @@ import numpy as np
 from maa.define import OCRResult
 
 from .navigation import GameNavigator
-from .vision import find_text, requires_reward_selection
+from .vision import find_text, read_resource_balance, requires_reward_selection
 
 
 POINTS_PER_SHARE = 2
@@ -15,11 +15,8 @@ MAX_SHARES = 50
 
 
 def read_balance(fields: list[OCRResult]) -> int | None:
-    values = [
-        int(match[1]) for item in fields if item.score >= 0.9 and item.box[0] > 1020 and item.box[1] < 60
-        and (match := re.fullmatch(r"(\d{1,3})/300\+?", "".join(item.text.split())))
-    ]
-    return values[0] if len(values) == 1 and values[0] <= 300 else None
+    header = (item for item in fields if item.box[0] > 1020 and item.box[1] < 60)
+    return read_resource_balance(header, 300)
 
 
 def verify_result(fields: list[OCRResult]) -> None:

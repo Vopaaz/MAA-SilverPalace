@@ -7,7 +7,7 @@ from maa.define import OCRResult, Rect
 
 from silverpalace.combat import BattleState
 from silverpalace.hotel.encounter import HotelEncounter, can_confirm, is_card_notice, read_battle
-from silverpalace.hotel.lobby import matches_tier, read_progress, unlocked_tiers
+from silverpalace.hotel.lobby import HotelLobby, matches_tier, read_progress, unlocked_tiers
 from silverpalace.hotel.movement import HotelMovement, find_door_glow, find_target, has_bonus
 from silverpalace.hotel.options import HotelOptions
 from silverpalace.hotel.rewards import HotelRewards, panel_score, pending_weekly, read_offer
@@ -157,6 +157,22 @@ class HotelTaskTest(unittest.TestCase):
 
 
 class HotelRecognitionTest(unittest.TestCase):
+    def test_carriage_uses_the_inner_f_key_and_hotel_name(self):
+        nav = Mock()
+        lobby = HotelLobby(nav, Mock())
+        nav.screen.in_world.return_value = True
+        nav.screen.read.side_effect = [[word("希尔伯特旅馆", 748, 376)], [word("F", 630, 376)]]
+        self.assertTrue(lobby.at_hotel(Mock()))
+        nav.screen.read.side_effect = [[word("咖啡工坊", 735, 376)]]
+        self.assertFalse(lobby.at_hotel(Mock()))
+
+    def test_run_hint_requires_room_hud_and_control_position(self):
+        hint = word("奔跑 Ctrl", 1210, 662)
+        room = word("3/12", 51, 109)
+        self.assertTrue(can_move([room, hint]))
+        self.assertFalse(can_move([hint]))
+        self.assertFalse(can_move([room, word("奔跑")]))
+
     def test_hidden_controls_require_hotel_progress_and_a_known_objective(self):
         hud = [word("进度", 50, 87), word("3/12", 51, 109), word("辉煌岁月层级难度Ⅲ", 105, 170)]
         self.assertFalse(can_move(hud))
@@ -247,6 +263,31 @@ class HotelRecognitionTest(unittest.TestCase):
         self.assertTrue(matches_tier(details, options(), 3))
         self.assertFalse(matches_tier(details, options(), 2))
 
+    def test_unconfigured_tier_exits_without_opening_the_editor_or_changing_difficulty(self):
+        nav = Mock()
+        lobby = HotelLobby(nav, Mock())
+        tier = [word("辉煌岁月层级", 1015, 77), word("等级20", 1218, 132), word("+200", 1218, 193),
+                word("主控角色", 998, 617), word("配置阵容", 978, 536), word("配置阵容", 1092, 657),
+                word("规则说明"), word("难度I", 109, 651), word("通关周功绩")]
+        nav.screen.read.return_value = tier
+        nav.wait_for.side_effect = [(1, 2, 3), 1900]
+        with self.assertRaisesRegex(RuntimeError, "辉煌岁月.*难度 1.*配置阵容.*1 名主控角色.*至少 1 名协战角色"):
+            lobby.select(options(difficulty="lowest"), 1900, 0)
+        self.assertEqual([c.args[0] for c in nav.click_verified.call_args_list], [(820, 653), (1231, 43)])
+
+    def test_lineup_heading_is_not_the_action_button(self):
+        nav = Mock()
+        lobby = HotelLobby(nav, Mock())
+        details = [word("辉煌岁月层级", 1015, 77), word("等级20", 1218, 132), word("+200", 1218, 193),
+                   word("配置阵容", 978, 536)]
+        nav.wait_for.return_value = (1, 2, 3)
+        nav.screen.read.return_value = details + [word("登记入住", 1092, 657)]
+        self.assertEqual(lobby.select_tier(options(difficulty="lowest"), 1900, 0), 1)
+        nav.screen.read.return_value = details + [word("自选奖励", 1092, 657)]
+        with self.assertRaisesRegex(RuntimeError, "选择奖励"):
+            lobby.select_tier(options(difficulty="lowest"), 1900, 0)
+        nav.click_verified.assert_not_called()
+
     def test_card_requires_selection_and_enabled_confirm(self):
         cards = [word("催化剂选择"), word("化解成功后附加伤害", 335), word("普攻触发真实伤害", 640)]
         self.assertEqual(choose_card(cards).point, (640, 303))
@@ -327,6 +368,7 @@ class HotelRecognitionTest(unittest.TestCase):
 
     def test_reward_requires_all_controls_prices_and_no_payment_prompt(self):
         self.assertEqual(read_offer(offer()), 126)
+        self.assertEqual(read_offer([*offer()[:-1], word("65/240(", 1180, 38)]), 65)
         self.assertIsNone(read_offer(offer()[:-1]))
         self.assertIsNone(read_offer(offer() + [word("x60", 584, 502)]))
         for label in ("请选择奖励", "补充精力", "反应釜晶体", "充值", "购买精力"):

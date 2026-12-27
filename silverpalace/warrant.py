@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -90,10 +91,29 @@ class WarrantRewards:
             return point
         return None
 
+    def reached_weekly_limit(self, image: np.ndarray) -> bool:
+        fields = self.navigator.screen.read(image, (545, 76, 640, 128))
+        for field in fields:
+            if field.score < 0.9:
+                continue
+            text = "".join(field.text.split())
+            left, top, width, height = field.box
+            x, y = left + width // 2, top + height // 2
+            if text == "已达本周经验上限" and abs(x - 640) <= 30 and abs(y - 104) <= 16:
+                return True
+            if 980 <= x <= 1080 and 160 <= y <= 190:
+                match = re.fullmatch(r"本周经验上限[:：]([1-9][0-9]{0,5})/([1-9][0-9]{0,5})", text)
+                if match and match[1] == match[2]:
+                    return True
+        return False
+
     def claim_available(self, tab: WarrantTab) -> None:
         image = self.navigator.capture()
         if self.read_tab(image) != tab:
             raise RuntimeError(f"无法确认「{tab.value}」画面，已停止操作。")
+        if tab == WarrantTab.CHRONICLES and self.reached_weekly_limit(image):
+            self.report("「纪事」已达本周经验上限，继续检查「行录」")
+            return
         button = self.find_claim_button(image)
         if not button:
             if tab.has_badge(image):
@@ -107,7 +127,7 @@ class WarrantRewards:
         self.navigator.click_verified(button, still_available)
         self.navigator.wait(1)
         self.confirm_claim(tab)
-        self.report(f"已确认收取「{tab.value}」奖励")
+        self.report("已处理「纪事」经验" if tab == WarrantTab.CHRONICLES else "已确认收取「行录」奖励")
 
     def find_record_confirmation(self, image: np.ndarray) -> Point | None:
         fields = self.navigator.screen.read(image, (180, 65, 920, 620))
@@ -134,11 +154,14 @@ class WarrantRewards:
         if current is None and tab == WarrantTab.RECORD:
             point = self.find_record_confirmation(image)
             return RecordConfirmation(point) if point else None
-        if current != tab or self.find_claim_button(image):
+        if current != tab:
             return None
-        if tab.has_badge(image):
-            return None
-        return True
+        if not self.find_claim_button(image) and not tab.has_badge(image):
+            return True
+        if tab == WarrantTab.CHRONICLES and self.reached_weekly_limit(image):
+            self.report("「纪事」已达本周经验上限，继续检查「行录」")
+            return True
+        return None
 
     def confirm_claim(self, tab: WarrantTab) -> None:
         def read(image: np.ndarray) -> bool | Point | RecordConfirmation | None:

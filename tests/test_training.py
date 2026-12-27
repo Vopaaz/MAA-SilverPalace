@@ -79,6 +79,19 @@ class TrainingTest(unittest.TestCase):
                 self.task.run(TrainingOptions("动机分析", None, None))
         self.task.rewards.claim.assert_not_called()
 
+    def test_unconfirmed_battle_keeps_the_preview_available_for_recovery(self):
+        self.navigator.wait_for.return_value = 65
+        self.task.combat.fight.side_effect = TimeoutError("未能确认战斗状态")
+        self.task.pages.is_training.return_value = False
+        self.navigator.screen.read.return_value = []
+        self.task.stage.read_preview.return_value = [Mock()]
+        with self.assertRaises(TimeoutError):
+            self.task.run(TrainingOptions("证人的裁决", 3, 1))
+        preview = Mock()
+        self.assertTrue(self.task.is_recoverable_page(preview))
+        self.task.stage.read_preview.assert_called_once_with(preview, "证人的裁决")
+        self.task.rewards.claim.assert_not_called()
+
     def test_plan_respects_exhaustion_and_single_budget(self):
         self.assertIsNone(TrainingPlan.create("资金筹集", 90, 0, False))
         self.assertEqual(TrainingPlan.create("资金筹集", 50, 9, False).cost, 30)

@@ -6,7 +6,7 @@ import numpy as np
 
 from ..navigation import GameNavigator
 from ..training_pages import TrainingPages, read_near
-from ..vision import find_text
+from ..vision import find_text, has_keyed_prompt
 from .options import HotelOptions, MERIT, RECOMMENDED_LEVELS, WINGS, WEEKLY_MAX
 from .rewards import HotelRewards
 from .rooms import Fields, check_notice, locate
@@ -68,8 +68,8 @@ class HotelLobby:
         screen = self.navigator.screen
         if not screen.in_world(image):
             return False
-        return bool(find_text(screen.read(image, (685, 350, 165, 50)), "希尔伯特旅馆")
-                    and find_text(screen.read(image, (620, 365, 19, 21), line=True), "F"))
+        label = screen.read(image, (685, 350, 165, 50))
+        return has_keyed_prompt(screen, image, label, ("希尔伯特旅馆",))
 
     def has_tab(self, image: np.ndarray) -> bool:
         fields = self.read(image)
@@ -156,8 +156,15 @@ class HotelLobby:
         fields = self.read(nav.capture())
         if not matches_tier(fields, options, tier):
             raise RuntimeError("旅馆推荐等级和周功绩与所选难度不符。")
+        if read_near(fields, "配置阵容", 1092, 657):
+            raise RuntimeError(
+                f"旅馆「{options.wing}」难度 {tier} 阵容未配置完成。请在游戏内点击「配置阵容」，"
+                "上阵 1 名主控角色和至少 1 名协战角色后重试。"
+            )
+        if read_near(fields, "自选奖励", 1092, 657):
+            raise RuntimeError(f"旅馆「{options.wing}」难度 {tier} 需要先在游戏内选择奖励。")
         if not read_near(fields, "登记入住", 1092, 657):
-            raise RuntimeError("请先在游戏中配置该难度的旅馆阵容，或检查是否存在未结束的入住。")
+            raise RuntimeError("未找到「登记入住」，请检查是否存在未结束的入住。")
         if remaining and not find_text(fields, "住宿激励"):
             raise RuntimeError("该难度没有可确认的住宿激励。")
         self.report(f"已选择{options.wing}难度 {tier}，使用旅馆已配置阵容")

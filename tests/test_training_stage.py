@@ -69,6 +69,50 @@ class StageTest(unittest.TestCase):
         self.preview.append(word("确认"))
         self.assertIsNone(self.stage.selected_button(self.frame, "实战锻炼", 3, False))
 
+    def test_entry_retries_once_only_on_the_same_verified_preview(self):
+        button = (1112, 658)
+        for sequence, clicks in (([None], 1), ([(1132, 658)], 1), ([button, None], 2)):
+            with self.subTest(sequence=sequence):
+                self.nav.click_verified.reset_mock()
+                self.stage.start_challenge(button, Mock(side_effect=sequence))
+                self.assertEqual(self.nav.click_verified.call_count, clicks)
+        self.nav.click_verified.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, "未开始战斗"):
+            self.stage.start_challenge(button, Mock(return_value=button))
+        self.assertEqual(self.nav.click_verified.call_count, 2)
+
+    def test_enter_button_stays_stable_when_gamepad_hints_disappear(self):
+        self.preview[-1] = OCRResult(Rect(1085, 648, 84, 23), 0.999, "进入历练")
+        self.preview.append(word("B返回", 1210, 684))
+        controller = self.stage.selected_button(self.frame, "实战锻炼", 3, False)
+        self.preview = [*self.preview[:-2], OCRResult(Rect(1081, 648, 63, 19), 0.999, "进入历练")]
+        keyboard = self.stage.selected_button(self.frame, "实战锻炼", 3, False)
+        self.assertEqual(controller, (1112, 658))
+        self.assertEqual(keyboard, controller)
+
+    def test_stage_description_does_not_override_currency_protection(self):
+        self.preview.append(word("带上你的反应釜去战斗", 1080, 165))
+        self.assertEqual(self.stage.selected_button(self.frame, "实战锻炼", 3, False), (1112, 658))
+        self.preview.append(word("反应釜晶体", 1050, 186))
+        with self.assertRaises(RuntimeError):
+            self.stage.selected_button(self.frame, "实战锻炼", 3, False)
+
+    def test_entry_rechecks_tier_cost_and_prompts_on_retry(self):
+        self.nav.capture.return_value = self.frame
+        self.nav.wait_for.side_effect = lambda recognize, *_: recognize(self.frame)
+        self.nav.click_verified.side_effect = lambda button, verify: self.assertTrue(verify(self.frame))
+        with self.assertRaisesRegex(RuntimeError, "未开始战斗"):
+            self.stage.enter("实战锻炼", 3, False)
+        verify = self.nav.click_verified.call_args.args[1]
+        self.preview[-2] = word("消耗：60", 1113, 621)
+        self.assertFalse(verify(self.frame))
+        self.preview[-2] = word("消耗：30", 1113, 621)
+        self.preview[1] = word("实战锻炼·二阶", 1024, 81)
+        self.assertFalse(verify(self.frame))
+        self.preview.append(word("购买精力"))
+        with self.assertRaises(RuntimeError):
+            verify(self.frame)
+
 
 class RewardTest(unittest.TestCase):
     def setUp(self):
@@ -94,6 +138,10 @@ class RewardTest(unittest.TestCase):
         self.assertEqual(find_claim(self.frame, self.fields, 2, 60), (753, 507))
         low = [*self.fields[:2], word("59/240", 1190, 39), *self.fields[3:]]
         self.assertIsNone(find_claim(self.frame, low, 2, 60))
+        self.fields[2] = word("65/240(", 1190, 39)
+        self.assertEqual(find_claim(self.frame, self.fields, 2, 60), (753, 507))
+        self.fields[2] = word("59/240(", 1190, 39)
+        self.assertIsNone(find_claim(self.frame, self.fields, 2, 60))
 
     def test_recharge_or_selection_is_blocked_even_over_visible_rewards(self):
         for warning in ("反应釜晶体", "兑换精力", "补充精力", "自选奖励", "破幕", "购买", "确认支付"):
@@ -117,6 +165,14 @@ class RewardTest(unittest.TestCase):
             nav.screen.read.side_effect = [label_only, [word("F", 630, 376), *label_only]]
             self.assertEqual(rewards.identify(self.frame), expected)
             nav.screen.read.assert_called_with(self.frame, (613, 356, 171, 42))
+
+    def test_reward_key_can_be_read_separately_only_for_the_matching_prompt(self):
+        nav = Mock()
+        rewards = TrainingRewards(nav, Mock())
+        nav.screen.read.side_effect = [[], [word("领取奖励", 735, 376)], [word("F", 630, 376)]]
+        self.assertEqual(rewards.identify(self.frame), "prompt")
+        nav.screen.read.side_effect = [[], [word("领取奖励", 735, 331)]]
+        self.assertIsNone(rewards.identify(self.frame))
 
     def test_claim_rechecks_selected_amount_after_hover(self):
         nav = Mock()

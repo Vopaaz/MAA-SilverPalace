@@ -1,3 +1,4 @@
+import re
 from collections.abc import Iterable
 
 import numpy as np
@@ -36,9 +37,54 @@ def find_text(results: Iterable[OCRResult], expected: str) -> Point | None:
     return None
 
 
+def read_resource_balance(fields: Iterable[OCRResult], capacity: int) -> int | None:
+    amounts = [
+        int(match[1]) for field in fields if field.score >= 0.9
+        and (match := re.fullmatch(r"([0-9]{1,3})/([0-9]{3})[+＋(（]?", "".join(field.text.split())))
+        and int(match[2]) == capacity
+    ]
+    return amounts[0] if len(amounts) == 1 and amounts[0] <= capacity else None
+
+
+def has_keyed_prompt(
+    screen: "Screen", image: np.ndarray, fields: list[OCRResult], labels: tuple[str, ...]
+) -> bool:
+    if not any(
+        (point := find_text(fields, label)) and 680 <= point[0] <= 785 and abs(point[1] - 376) <= 16
+        for label in labels
+    ):
+        return False
+    for region in ((622, 367, 16, 18), (621, 366, 18, 20), (620, 365, 19, 21)):
+        if find_text(screen.read(image, region, line=True), "F"):
+            return True
+    return False
+
+
 def requires_reward_selection(fields: Iterable[OCRResult]) -> bool:
     words = ("".join(field.text.split()) for field in fields if field.score >= 0.6)
     return any(term in word for word in words for term in ("请选择", "自选", "选择奖励", "任选", "选取"))
+
+
+def find_title_prompt(fields: list[OCRResult]) -> Point | None:
+    labels = ("APRESSTOSTART", "PRESSTOSTART", "CLICKTOSTART")
+    for label in labels:
+        button = find_text(fields, label)
+        if button and abs(button[0] - 640) <= 30 and any(abs(button[1] - y) <= 10 for y in (506, 556)):
+            return button
+    parts = sorted((item for item in fields if item.score >= 0.8), key=lambda item: item.box[0])
+    if not 2 <= len(parts) <= 4:
+        return None
+    text = "".join("".join(item.text.split()).upper() for item in parts)
+    if text not in labels:
+        return None
+    left = parts[0].box[0]
+    right = parts[-1].box[0] + parts[-1].box[2]
+    for y, start, end in ((506, 488, 793), (556, 442, 840)):
+        if not start - 15 <= left <= start + 45 or abs(right - end) > 28:
+            continue
+        if all(abs(item.box[1] + item.box[3] // 2 - y) <= 9 for item in parts):
+            return (left + right) // 2, y
+    return None
 
 
 class Screen:
@@ -84,8 +130,10 @@ class Screen:
         title = self.read(image, (480, 481, 320, 50), line=True)
         point = find_text(title, "CLICKTOSTART")
         if not point:
-            title = self.read(image, (400, 470, 480, 70))
-            point = find_text(title, "APRESSTOSTART") or find_text(title, "PRESSTOSTART")
+            title = self.read(image, (400, 470, 480, 116))
+            point = find_title_prompt(title)
+            if not point and any(abs(item.box[1] + item.box[3] // 2 - 556) <= 10 for item in title):
+                point = find_title_prompt(self.read(image, (431, 531, 418, 50), line=True))
         if point and find_text(self.read(image, (1170, 600, 110, 120)), "退出"):
             return point
         return None

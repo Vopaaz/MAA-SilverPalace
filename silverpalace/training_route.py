@@ -6,7 +6,7 @@ from maa.define import OCRResult
 
 from .navigation import GameNavigator
 from .training_options import DUNGEON_CATEGORIES
-from .vision import Point, find_text, is_same_button, requires_reward_selection
+from .vision import Point, find_text, has_keyed_prompt, is_same_button, requires_reward_selection
 
 
 INTERACTION_REGION = (613, 356, 171, 42)
@@ -16,10 +16,23 @@ def read_words(fields: list[OCRResult]) -> tuple[str, ...]:
     return tuple("".join(item.text.split()) for item in fields if item.score >= 0.8)
 
 
-def check_training_prompt(fields: list[OCRResult]) -> None:
-    blocked = ("反应釜", "晶体", "补充", "购买", "兑换", "恢复精力", "精力不足", "破幕", "支付", "复活")
+def is_resource_warning(item: OCRResult, dungeon_details: bool) -> bool:
+    word = "".join(item.text.split())
+    blocked = ("晶体", "补充", "购买", "兑换", "恢复精力", "精力不足", "破幕", "支付", "复活")
+    if any(term in word for term in blocked):
+        return True
+    if "反应釜" not in word:
+        return False
+    x, y, width, height = item.box
+    description = dungeon_details and x >= 880 and 95 <= y <= 280 and x + width <= 1280 and height <= 32
+    if not description or word.count("反应釜") != 1:
+        return True
+    return not any(phrase in word for phrase in ("反应釜技术", "带上你的反应釜去战斗", "反应釜发展"))
+
+
+def check_training_prompt(fields: list[OCRResult], *, dungeon_details: bool = False) -> None:
     if requires_reward_selection(fields) or any(
-        term in item.text.replace(" ", "") for item in fields if item.score >= 0.5 for term in blocked
+        is_resource_warning(item, dungeon_details) for item in fields if item.score >= 0.5
     ):
         raise RuntimeError("历练中出现补充资源、消费或自选提示，未继续操作。")
 
@@ -38,13 +51,41 @@ def find_button(fields: list[OCRResult], labels: tuple[str, ...], *, left: int, 
 
 
 def find_travel(fields: list[OCRResult], dungeon: str) -> Point | None:
-    check_training_prompt(fields)
     if not matches_dungeon(fields, dungeon):
         return None
+    check_training_prompt(fields, dungeon_details=True)
     words = read_words(fields)
     if any(word in ("待办事项", "确认", "确定", "取消", "前往", "高效作战") for word in words):
         return None
     return find_button(fields, ("快速传送", "传送", "传送至此", "直接传送", "快速移动"), left=740, top=375)
+
+
+def identify_training_map(fields: list[OCRResult]) -> str | None:
+    names = [name for name in DUNGEON_CATEGORIES if find_text(fields, name)]
+    if len(names) != 1 or not find_text(fields, "可获得奖励："):
+        return None
+    dungeon = names[0]
+    title = find_text(fields, dungeon)
+    if not title or title[0] < 900 or not 20 <= title[1] <= 65:
+        return None
+    cost = 60 if DUNGEON_CATEGORIES[dungeon] == "重案回顾" else 30
+    if not find_text(fields, f"消耗精力：{cost}"):
+        return None
+    button = find_travel(fields, dungeon)
+    if button and abs(button[0] - 1084) <= 25 and abs(button[1] - 658) <= 12:
+        return dungeon
+    return None
+
+
+def is_training_list(fields: list[OCRResult]) -> bool:
+    header = [item for item in fields if item.box[0] < 250 and item.box[1] < 75]
+    if not find_text(header, "待办事项") or not find_text(header, "历练"):
+        return False
+    categories = [item for item in fields if 150 <= item.box[0] <= 310 and 180 <= item.box[1] <= 570]
+    if not all(find_text(categories, name) for name in ("培养目标", "日常筹备", "潜质探索")):
+        return False
+    check_training_prompt(fields)
+    return not any(word in ("确认", "取消", "确定", "已获得", "获得道具") for word in read_words(fields))
 
 
 def has_interaction(fields: list[OCRResult], labels: tuple[str, ...]) -> bool:
@@ -75,6 +116,24 @@ class TrainingRoute:
     navigator: GameNavigator
     report: Callable[[str], None]
 
+    def leave_interrupted_map(self, image: np.ndarray) -> bool:
+        def read(frame: np.ndarray) -> list[OCRResult]:
+            return self.navigator.screen.read(frame, (0, 0, 1280, 720))
+
+        fields = read(image)
+        dungeon = identify_training_map(fields)
+        if not dungeon and not is_training_list(fields):
+            return False
+
+        def can_leave(frame: np.ndarray) -> bool:
+            current = read(frame)
+            return is_training_list(current) or (dungeon is not None and identify_training_map(current) == dungeon)
+
+        page = f"「{dungeon}」历练地图" if dungeon else "待办事项历练页"
+        self.report(f"检测到中断的{page}，正在返回主世界")
+        self.navigator.return_to_world(can_leave)
+        return True
+
     def read_map(self, image: np.ndarray, dungeon: str) -> Point | None:
         if self.navigator.screen.in_world(image):
             return None
@@ -86,7 +145,7 @@ class TrainingRoute:
         fields = self.navigator.screen.read(image, INTERACTION_REGION)
         check_training_prompt(fields)
         labels = ("开启历练", "开始历练", "进入历练", "历练挑战", "进行历练", dungeon)
-        return has_interaction(fields, labels)
+        return has_interaction(fields, labels) or has_keyed_prompt(self.navigator.screen, image, fields, labels)
 
     def is_near_entrance(self, image: np.ndarray, dungeon: str) -> bool:
         if self.facing_entrance(image, dungeon):

@@ -5,7 +5,7 @@ import numpy as np
 
 from .coffee_rewards import read_balance, verify_result
 from .navigation import GameNavigator
-from .vision import Point, find_text
+from .vision import Point, find_text, has_keyed_prompt
 
 
 @dataclass
@@ -61,9 +61,7 @@ class CoffeeRoute:
         if not screen.in_world(image):
             return False
         label = screen.read(image, (696, 356, 112, 39))
-        if not find_text(label, "咖啡工坊"):
-            return False
-        return bool(find_text(screen.read(image, (621, 366, 18, 20), line=True), "F"))
+        return has_keyed_prompt(screen, image, label, ("咖啡工坊",))
 
     def facing_counter(self, image: np.ndarray) -> bool:
         screen = self.navigator.screen

@@ -104,8 +104,8 @@ class Training:
             self.route.open_stage(plan.dungeon)
         if not self.stage.enter(plan.dungeon, tier, plan.weekly):
             return False
-        self.destination = None
         self.combat.fight()
+        self.destination = None
         self.rewards.claim(plan.multiplier, plan.cost)
         self.verify_spend(plan)
         return True

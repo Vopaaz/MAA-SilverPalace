@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import numpy as np
 from maa.define import OCRResult, Rect
 
-from silverpalace.title import TitleWake, is_idle_title
+from silverpalace.title import TitleWake, has_title_notice, is_idle_title
 from silverpalace.vision import CaptureError, Screen
 from silverpalace.windows import Window
 
@@ -44,6 +44,17 @@ class TitleWakeTest(unittest.TestCase):
             self.assertFalse(is_idle_title(fields[:index] + fields[index + 1:]))
         self.assertFalse(is_idle_title([*fields[:5], OCRResult(Rect(450, 450, 40, 20), 0.99, "退出")]))
 
+    def test_gamepad_footer_does_not_block_login_or_hide_an_actual_notice(self):
+        footer = OCRResult(Rect(1185, 689, 59, 24), 0.83, "A 确认")
+        fields = [*idle_fields(), footer, OCRResult(Rect(489, 495, 305, 22), 0.99, "APRESSTO START")]
+        self.assertFalse(has_title_notice(fields))
+        self.assertFalse(is_idle_title(fields))
+        for text in ("确认", "A 确认", "下载更新", "请重新启动游戏", "取消"):
+            with self.subTest(text=text):
+                dialog = OCRResult(Rect(611, 423, 59, 24), 0.99, text)
+                self.assertTrue(has_title_notice([*fields, dialog]))
+        self.assertTrue(has_title_notice([OCRResult(footer.box, 0.98, "确认")]))
+
     def test_idle_title_clicks_once_after_eight_seconds_without_moving_first(self):
         self.observe(0, 7.9)
         self.screen.click.assert_not_called()
@@ -52,6 +63,14 @@ class TitleWakeTest(unittest.TestCase):
         self.observe(11, 12, 120)
         self.screen.window.hover_game_point.assert_not_called()
         self.screen.click.assert_called_once_with((640, 425))
+
+    def test_enlarged_controller_footer_requires_matching_layout(self):
+        footer = OCRResult(Rect(1184, 684, 46, 24), 0.99, "确认")
+        controls = [OCRResult(Rect(1204, 320, 40, 21), 0.99, "设置"), footer]
+        self.assertFalse(has_title_notice(controls))
+        self.assertTrue(has_title_notice([*idle_fields(), footer]))
+        for text in ("确认", "正在下载更新", "请重新启动游戏"):
+            self.assertTrue(has_title_notice([*controls, OCRResult(Rect(615, 380, 46, 24), 0.99, text)]))
 
     def test_updates_and_unknown_dialogs_prevent_all_input(self):
         for text, y in (("正在下载更新", 685), ("请重新启动游戏", 325), ("55.2％", 672),

@@ -8,7 +8,7 @@ from maa.define import OCRResult
 from .navigation import GameNavigator
 from .reward_navigation import RewardSearch
 from .training_route import INTERACTION_REGION, check_training_prompt, find_button, has_interaction, read_words
-from .vision import Point, find_text, is_same_button
+from .vision import Point, find_text, has_keyed_prompt, is_same_button, read_resource_balance
 
 
 def read_price(fields: list[OCRResult]) -> int | None:
@@ -58,11 +58,9 @@ def find_claim(image: np.ndarray, fields: list[OCRResult], multiplier: int, cost
     row = read_claim_row(fields, multiplier, cost)
     if not row or not selected_row(image, row) or selected_row(image, 408 if row == 318 else 318):
         return None
-    balances = [
-        int(match[1]) for item in fields if item.score >= 0.9 and item.box[1] < 60 and item.box[0] > 1060
-        and (match := re.fullmatch(r"(\d{1,3})/240\+?", "".join(item.text.split())))
-    ]
-    if len(balances) != 1 or balances[0] < cost:
+    header = (item for item in fields if item.box[1] < 60 and item.box[0] > 1060)
+    balance = read_resource_balance(header, 240)
+    if balance is None or balance < cost:
         return None
     button = find_button(fields, ("领取奖励",), left=640, top=470)
     if button and abs(button[0] - 755) < 25 and abs(button[1] - 509) < 15:
@@ -102,7 +100,7 @@ class TrainingRewards:
         if has_interaction(fields, labels):
             return "prompt"
         prompt = self.navigator.screen.read(image, INTERACTION_REGION)
-        if has_interaction(prompt, labels):
+        if has_interaction(prompt, labels) or has_keyed_prompt(self.navigator.screen, image, prompt, labels):
             return "prompt"
         return None
 

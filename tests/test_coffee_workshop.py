@@ -71,6 +71,7 @@ class CoffeeBudgetTest(unittest.TestCase):
 class CoffeeRewardTest(unittest.TestCase):
     def test_exact_balance_and_cost_only(self):
         self.assertEqual(read_claim(offer_fields()), CoffeeClaim(2, 2, 280))
+        self.assertEqual(read_claim(offer_fields(balance="280/300(")), CoffeeClaim(2, 2, 280))
         for fields in (
             offer_fields("2/1"), offer_fields("0/1"), offer_fields("2/52"), offer_fields(cost="消耗：2"),
             offer_fields(balance="280/240"), offer_fields(balance="301/300"), offer_fields("2/2", "4"),
@@ -200,6 +201,37 @@ class CoffeeOrderTest(unittest.TestCase):
 
 
 class CoffeeRouteTest(unittest.TestCase):
+    def test_counter_accepts_the_inner_key_without_lowering_confidence(self):
+        nav = Mock()
+        route = CoffeeRoute(nav, Mock())
+        nav.screen.in_world.return_value = True
+        regions = {
+            (696, 356, 112, 39): [OCRResult(Rect(707, 368, 53, 13), 0.999, "咖啡工坊")],
+            (621, 366, 18, 20): [word("F", 621, 366, 0.756)],
+            (622, 367, 16, 18): [word("F", 622, 367, 0.997)],
+        }
+        nav.screen.read.side_effect = lambda image, region, **kwargs: regions.get(region, [])
+        self.assertTrue(route.at_counter(Mock()))
+        regions[(622, 367, 16, 18)] = [word("E")]
+        self.assertFalse(route.at_counter(Mock()))
+        regions[(621, 366, 18, 20)] = [word("F")]
+        self.assertTrue(route.at_counter(Mock()))
+        regions[(696, 356, 112, 39)] = [word("领取奖励", 707, 368)]
+        self.assertFalse(route.at_counter(Mock()))
+
+    def test_counter_requires_world_and_rechecks_prompt_before_pressing_f(self):
+        nav = Mock()
+        route = CoffeeRoute(nav, Mock())
+        nav.screen.in_world.return_value = False
+        self.assertFalse(route.at_counter(Mock()))
+        nav.screen.read.assert_not_called()
+        route.is_workshop = Mock(return_value=False)
+        route.at_counter = Mock(side_effect=[True, True, True, False])
+        nav.wait_for.side_effect = lambda identify, *_: identify(nav.capture())
+        with self.assertRaisesRegex(RuntimeError, "交互提示已改变"):
+            route.open()
+        nav.press_key.assert_not_called()
+
     def test_exit_requires_specific_question_and_position(self):
         nav = Mock()
         route = CoffeeRoute(nav, Mock())

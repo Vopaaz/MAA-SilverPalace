@@ -57,13 +57,21 @@ class GameNavigator:
 
     def wait_for_foreground(self, report: Callable[[str], None]) -> None:
         report("正在将白银之城切换到前台")
-        deadline = monotonic() + 15
+        if self.try_focus_for(15):
+            return
+        report("游戏尚未获得前台焦点，再等待 30 秒。期间不会点击或按键。")
+        if self.try_focus_for(30):
+            return
+        raise TimeoutError("无法将白银之城切换到前台，已停止操作。")
+
+    def try_focus_for(self, seconds: float) -> bool:
+        deadline = monotonic() + seconds
         while monotonic() < deadline:
             self.check_window()
             if self.screen.window.focus_game():
-                return
+                return True
             self.wait(0.5)
-        raise TimeoutError("无法将白银之城切换到前台，已停止操作。")
+        return False
 
     def run_with_recovery(
         self, run: Callable[[], None], on_task_page: Callable[[np.ndarray], bool], report: Callable[[str], None]

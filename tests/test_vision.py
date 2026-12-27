@@ -128,6 +128,34 @@ class RecognitionTest(unittest.TestCase):
         results = [result("开始游戏", 0.45), result("重新开始游戏"), result("游戏更新")]
         self.assertIsNone(find_text(results, "开始游戏"))
 
+    def test_enlarged_start_prompt_accepts_full_or_split_labels(self):
+        first = OCRResult(Rect(442, 542, 163, 27), 0.92, "APRESS")
+        last = OCRResult(Rect(592, 542, 248, 27), 0.99, "TOSTART")
+        prompt = OCRResult(Rect(442, 545, 398, 22), 0.99, "APRESSTOSTART")
+        for parts in ([prompt], [first, last]):
+            self.screen.read.side_effect = [[], parts, [result("退出")]]
+            self.assertEqual(Screen.find_start_button(self.screen, self.image), (641, 556))
+        mixed = [first, OCRResult(Rect(592, 495, 248, 27), 0.99, "TOSTART")]
+        self.screen.read.side_effect = [[], mixed, [result("退出")]]
+        self.assertIsNone(Screen.find_start_button(self.screen, self.image))
+
+    def test_enlarged_fragmented_keyboard_prompt_is_reread_as_a_line(self):
+        partial = OCRResult(Rect(453, 546, 108, 23), 0.99, "CLIC")
+        full = OCRResult(Rect(431, 531, 418, 50), 0.99, "CLICK TO START")
+        self.screen.read.side_effect = [[], [partial], [full], [result("退出")]]
+        self.assertEqual(Screen.find_start_button(self.screen, self.image), (640, 556))
+
+    def test_split_controller_start_requires_aligned_words_and_exit(self):
+        first = OCRResult(Rect(488, 496, 184, 22), 0.97, "A PRESS TO")
+        last = OCRResult(Rect(682, 497, 111, 18), 0.99, "START")
+        self.screen.read.side_effect = [[result("OPRESSTO START")], [last, first], [result("退出")]]
+        self.assertEqual(Screen.find_start_button(self.screen, self.image), (640, 506))
+        self.screen.read.side_effect = [[], [first, last], []]
+        self.assertIsNone(Screen.find_start_button(self.screen, self.image))
+        for other in (OCRResult(Rect(682, 467, 111, 18), 0.99, "START"), OCRResult(last.box, 0.6, "START")):
+            self.screen.read.side_effect = [[], [first, other], [result("退出")]]
+            self.assertIsNone(Screen.find_start_button(self.screen, self.image))
+
     def test_world_requires_wheel_label_with_optional_input_hint(self):
         for text, expected in (
             ("功能轮盘Tab", True), ("功能轮盘", True), ("功能轮盘 LB", True),
@@ -142,6 +170,14 @@ class RecognitionTest(unittest.TestCase):
             self.screen.read.side_effect = [[result("功削能轮盘Tab")], [result(label)]]
             self.assertEqual(Screen.in_world(self.screen, self.image), expected)
             self.screen.read.assert_called_with(self.image, (1158, 681, 87, 21), line=True)
+
+    def test_world_uses_the_wheel_with_either_character_control_layout(self):
+        for controls in (("冲刺 Shift", "缓行 Ctrl"), ("观察", "奔跑", "Ctrl")):
+            hints = [result(text) for text in controls]
+            self.screen.read.return_value = [*hints, result("功能轮盘"), result("Tab")]
+            self.assertTrue(Screen.in_world(self.screen, self.image))
+            self.screen.read.return_value = hints
+            self.assertFalse(Screen.in_world(self.screen, self.image))
 
     def test_controller_requires_exact_wheel_read_after_partial_button_label(self):
         for label, expected in (("功能轮盘LB", True), ("功能轮盘B", False)):

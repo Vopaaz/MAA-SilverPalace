@@ -12,13 +12,31 @@ TITLE_CONTROLS = {"公告": 181, "设置": 247, "登出": 313, "修复": 379, "�
 WAKE_POINT = (640, 425)
 
 
+def is_controller_confirm_hint(item: OCRResult, enlarged: bool) -> bool:
+    x, y, width, height = item.box
+    label = "".join(item.text.split()).upper()
+    if enlarged and label == "确认":
+        return (abs(x + width // 2 - 1208) <= 7 and abs(y + height // 2 - 696) <= 5
+                and 40 <= width <= 52 and 20 <= height <= 30)
+    return (
+        label == "A确认"
+        and abs(x + width // 2 - 1215) <= 10 and abs(y + height // 2 - 701) <= 7
+        and 45 <= width <= 76 and 14 <= height <= 30
+    )
+
+
 def has_title_notice(fields: list[OCRResult]) -> bool:
     blocked = (
         "更新", "下载", "重启", "重新启动", "重开", "校验", "解压", "加载", "资源", "安装",
         "进度", "确认", "确定", "取消", "重试", "登录", "网络异常", "连接", "修复中", "编译", "请稍候",
         "%", "％", "MB", "GB", "KB/S", "RESTART", "UPDATE", "DOWNLOAD",
     )
-    words = ("".join(item.text.split()).upper() for item in fields if item.score >= 0.45)
+    settings = find_text(fields, "设置")
+    enlarged = bool(settings and abs(settings[0] - 1223) <= 16 and abs(settings[1] - 330) <= 18)
+    words = (
+        "".join(item.text.split()).upper() for item in fields
+        if item.score >= 0.45 and not is_controller_confirm_hint(item, enlarged)
+    )
     return any(term in word for word in words for term in blocked)
 
 

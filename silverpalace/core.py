@@ -16,6 +16,7 @@ from .property_income import PropertyIncome
 from .title import TitleWake, has_title_notice
 from .training import Training
 from .training_options import TrainingOptions
+from .training_route import TrainingRoute
 from .vision import CaptureError, Point, Screen
 from .warrant import WarrantRewards
 from .windows import (
@@ -158,7 +159,9 @@ class GameSession:
 
     def enter_world(self, game: Window) -> None:
         screen = self.connect_game(game)
-        GameNavigator(screen, self.wait).wait_for_foreground(self.report)
+        navigator = GameNavigator(screen, self.wait)
+        navigator.wait_for_foreground(self.report)
+        pending_restore = Combat(navigator, self.report).read_original_mode()
         self.report("等待标题界面或主世界")
         wake = TitleWake(self.wait, self.report)
         deadline = monotonic() + 600
@@ -173,6 +176,7 @@ class GameSession:
             if image is None or image.shape[:2] != RECOGNITION_SIZE[::-1]:
                 wake.reset_idle()
                 screen = self.connect_game(game)
+                navigator = GameNavigator(screen, self.wait)
                 world_frames = 0
                 continue
             if screen.in_world(image):
@@ -180,7 +184,7 @@ class GameSession:
                 world_frames += 1
                 if world_frames >= 2:
                     self.report("已确认进入主世界")
-                    Combat(GameNavigator(screen, self.wait), self.report).restore_pending()
+                    Combat(navigator, self.report).restore_pending()
                     return
                 continue
             world_frames = 0
@@ -190,6 +194,9 @@ class GameSession:
                 if self.click_start(screen, point, clicks):
                     clicks += 1
             elif not clicks:
+                if pending_restore and TrainingRoute(navigator, self.report).leave_interrupted_map(image):
+                    pending_restore = None
+                    continue
                 wake.observe(screen, image, monotonic())
         raise TimeoutError("等待主世界超时，请检查是否有登录、更新或其他提示。")
 

@@ -117,6 +117,18 @@ class TrainingPagesTest(unittest.TestCase):
         self.regions[(1000, 10, 145, 55)] = [label("188/240", 1078, 36), label("60/240", 1058, 36)]
         self.assertIsNone(self.pages.read_energy(self.image))
 
+    def test_energy_ignores_only_a_trailing_add_icon(self):
+        region = (1000, 10, 145, 55)
+        self.regions[region] = [
+            OCRResult(Rect(1052, 28, 61, 23), 0.934, "65/240("),
+            OCRResult(Rect(1110, 36, 13, 7), 0.495, "工"),
+        ]
+        self.assertEqual(self.pages.read_energy(self.image), 65)
+        for text in ("6(/240", "65/240(1", "65/2400", "65/240+30", "65/300(", "265/240(", "65/240购买"):
+            with self.subTest(text=text):
+                self.regions[region] = [label(text, 1078, 36)]
+                self.assertIsNone(self.pages.read_energy(self.image))
+
     def test_already_open_tab_does_not_press_f2(self):
         self.pages.open()
         self.screen.open_to_do_list.assert_not_called()
