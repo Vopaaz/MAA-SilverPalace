@@ -16,6 +16,14 @@ class RecoveredTaskFailure(RuntimeError):
     pass
 
 
+class UnrecoveredTaskFailure(RuntimeError):
+    pass
+
+
+class ClickTargetChanged(RuntimeError):
+    pass
+
+
 @dataclass
 class GameNavigator:
     screen: Screen
@@ -82,8 +90,11 @@ class GameNavigator:
             raise
         except (TimeoutError, RuntimeError) as error:
             self.wait(0)
-            report(f"当前任务失败，正在检查能否返回主世界。{error}")
-            self.recover_world(on_task_page)
+            report(f"**当前任务失败。{error}** 正在检查能否返回主世界。")
+            try:
+                self.recover_world(on_task_page)
+            except (TimeoutError, RuntimeError) as recovery_error:
+                raise UnrecoveredTaskFailure(str(recovery_error)) from recovery_error
             raise RecoveredTaskFailure("已确认回到主世界，保留本项的失败记录，继续后续任务。") from error
 
     def recover_world(self, on_task_page: Callable[[np.ndarray], bool]) -> None:
@@ -170,7 +181,7 @@ class GameNavigator:
         if not verify(image):
             if already_reached and already_reached(image):
                 return
-            raise RuntimeError("点击前画面已改变，任务已停止。")
+            raise ClickTargetChanged("点击前画面已改变，任务已停止。")
         self.ensure_visible(point)
         self.screen.click(point)
 

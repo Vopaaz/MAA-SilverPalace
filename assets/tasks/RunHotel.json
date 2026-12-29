@@ -5,60 +5,73 @@
             "label": "🏨 希尔伯特旅馆",
             "group": ["Core"],
             "entry": "RunHotel",
-            "description": "使用旅馆已配置的阵容。周积分满后只领取报酬。刷取启示时按精力用量领取住宿激励，沿用游戏内的启示选择，不补充精力。",
-            "option": ["HotelGoal", "HotelWing", "HotelDifficulty"],
+            "description": "各模式均领取可用的每周报酬。请提前配好阵容和启示偏好。助手不改配队，不补充精力。",
+            "option": ["HotelWing", "HotelDifficulty", "HotelRunLimit"],
             "default_check": false
         }
     ],
     "option": {
-        "HotelGoal": {
+        "HotelRunLimit": {
             "type": "select",
-            "label": "任务目标",
+            "label": "局数上限",
+            "description": "指定局数不受周功绩限制。选择无上限时，领够住宿奖励后结算当前局并结束。续住计作一局。",
             "default_case": "Weekly",
             "cases": [
                 {
-                    "name": "Weekly",
-                    "label": "刷取并领取每周报酬",
-                    "option": ["HotelRuns", "HotelBonus"],
-                    "pipeline_override": {"RunHotel": {"attach": {"goal": "weekly"}}}
+                    "name": "Unlimited",
+                    "label": "无上限",
+                    "option": ["HotelRequiredRewards", "HotelEnergy", "HotelRequiredStop"],
+                    "pipeline_override": {"RunHotel": {"attach": {"run_limit": "unlimited", "stop_after_claims": true}}}
                 },
                 {
-                    "name": "Books",
-                    "label": "刷取启示",
-                    "option": ["HotelEnergy"],
-                    "pipeline_override": {"RunHotel": {"attach": {"goal": "books", "runs": "all"}}}
+                    "name": "Fixed",
+                    "label": "指定局数",
+                    "option": ["HotelRunCount", "HotelClaimRewards"]
+                },
+                {
+                    "name": "Weekly",
+                    "label": "直到周功绩已满",
+                    "option": ["HotelClaimRewards"],
+                    "pipeline_override": {"RunHotel": {"attach": {"run_limit": "weekly"}}}
                 }
             ]
         },
-        "HotelRuns": {
+        "HotelRequiredRewards": {
             "type": "select",
-            "label": "局数",
-            "default_case": "All",
-            "cases": [
-                {"name": "All", "label": "无上限", "pipeline_override": {"RunHotel": {"attach": {"runs": "all"}}}},
-                {"name": "Fixed", "label": "指定局数", "option": ["HotelRunCount"]}
-            ]
+            "label": "领取住宿奖励",
+            "description": "🔒 无上限时固定开启，每份消耗 60 精力。",
+            "default_case": "Yes",
+            "cases": [{"name": "Yes", "label": "开启"}]
+        },
+        "HotelRequiredStop": {
+            "type": "select",
+            "label": "达成精力用量后结束任务",
+            "description": "🔒 无上限时固定开启，避免无限入住。",
+            "default_case": "Yes",
+            "cases": [{"name": "Yes", "label": "开启"}]
         },
         "HotelRunCount": {
             "type": "input",
-            "label": "局数上限",
+            "label": "指定局数",
             "inputs": [
                 {
                     "name": "runs",
-                    "label": "局数上限",
+                    "label": "局数",
                     "default": "1",
                     "pipeline_type": "string",
                     "verify": "^[1-9][0-9]{0,3}$",
                     "pattern_msg": "请填写 1 至 9999 的整数"
                 }
             ],
-            "pipeline_override": {"RunHotel": {"attach": {"runs": "{runs}"}}}
+            "pipeline_override": {"RunHotel": {"attach": {"run_limit": "{runs}"}}}
         },
         "HotelWing": {
             "type": "select",
             "label": "旅馆层级",
-            "default_case": "Golden",
+            "description": "自动时在符合难度要求且已配队的层级中，优先选择本局可补足最多周功绩的组合，收益相同优先推荐等级较低的组合。",
+            "default_case": "Auto",
             "cases": [
+                {"name": "Auto", "label": "自动 - 周功绩最优层级", "pipeline_override": {"RunHotel": {"attach": {"wing": "auto"}}}},
                 {"name": "Golden", "label": "辉煌岁月", "pipeline_override": {"RunHotel": {"attach": {"wing": "辉煌岁月"}}}},
                 {"name": "Whispers", "label": "窃语与秘辛", "pipeline_override": {"RunHotel": {"attach": {"wing": "窃语与秘辛"}}}},
                 {"name": "Modern", "label": "摩登时代", "pipeline_override": {"RunHotel": {"attach": {"wing": "摩登时代"}}}}
@@ -67,12 +80,13 @@
         "HotelDifficulty": {
             "type": "select",
             "label": "难度",
+            "description": "自动时每局按剩余周功绩选择，收益相同或功绩已满时优先较低难度。刷启示或解锁新难度建议选最高已解锁。",
             "default_case": "Auto",
             "cases": [
-                {"name": "Auto", "label": "自动选择", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "auto"}}}},
-                {"name": "Lowest", "label": "最低难度", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "lowest"}}}},
-                {"name": "Highest", "label": "最高已解锁", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "highest"}}}},
-                {"name": "Fixed", "label": "指定难度", "option": ["HotelLevel"]}
+                {"name": "Auto", "label": "自动 - 周功绩最优难度", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "auto"}}}},
+                {"name": "Lowest", "label": "最低", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "lowest"}}}},
+                {"name": "Fixed", "label": "指定", "option": ["HotelLevel"]},
+                {"name": "Highest", "label": "最高已解锁", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "highest"}}}}
             ]
         },
         "HotelLevel": {
@@ -88,14 +102,24 @@
                 {"name": "Level6", "label": "难度 Ⅵ", "pipeline_override": {"RunHotel": {"attach": {"difficulty": "6"}}}}
             ]
         },
-        "HotelBonus": {
+        "HotelClaimRewards": {
             "type": "switch",
-            "label": "领取住宿激励",
-            "description": "每份消耗 60 精力。用量只限制领奖，周积分满或达到局数上限时结束。",
+            "label": "领取住宿奖励",
+            "description": "游戏内称为住宿激励。每份消耗 60 精力。关闭后只战斗，不消耗精力。",
             "default_case": "No",
             "cases": [
-                {"name": "Yes", "label": "开启", "option": ["HotelEnergy"]},
-                {"name": "No", "label": "关闭", "pipeline_override": {"RunHotel": {"attach": {"claims": "off"}}}}
+                {"name": "Yes", "label": "开启", "option": ["HotelEnergy", "HotelStopAfterClaims"]},
+                {"name": "No", "label": "关闭", "pipeline_override": {"RunHotel": {"attach": {"claims": "off", "stop_after_claims": false}}}}
+            ]
+        },
+        "HotelStopAfterClaims": {
+            "type": "switch",
+            "label": "达成精力用量后结束任务",
+            "description": "开启时领够或精力不足一份后不再入住。关闭时继续按局数或周功绩战斗，不再消耗精力。",
+            "default_case": "No",
+            "cases": [
+                {"name": "Yes", "label": "开启", "pipeline_override": {"RunHotel": {"attach": {"stop_after_claims": true}}}},
+                {"name": "No", "label": "关闭", "pipeline_override": {"RunHotel": {"attach": {"stop_after_claims": false}}}}
             ]
         },
         "HotelEnergy": {

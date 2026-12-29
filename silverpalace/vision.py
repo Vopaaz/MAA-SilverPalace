@@ -66,7 +66,7 @@ def requires_reward_selection(fields: Iterable[OCRResult]) -> bool:
 
 
 def find_title_prompt(fields: list[OCRResult]) -> Point | None:
-    labels = ("APRESSTOSTART", "PRESSTOSTART", "CLICKTOSTART")
+    labels = ("APRESSTOSTART", "OPRESSTOSTART", "PRESSTOSTART", "CLICKTOSTART")
     for label in labels:
         button = find_text(fields, label)
         if button and abs(button[0] - 640) <= 30 and any(abs(button[1] - y) <= 10 for y in (506, 556)):
@@ -128,7 +128,7 @@ class Screen:
 
     def find_start_button(self, image: np.ndarray) -> Point | None:
         title = self.read(image, (480, 481, 320, 50), line=True)
-        point = find_text(title, "CLICKTOSTART")
+        point = find_title_prompt(title)
         if not point:
             title = self.read(image, (400, 470, 480, 116))
             point = find_title_prompt(title)

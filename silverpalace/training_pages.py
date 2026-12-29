@@ -9,6 +9,7 @@ from maa.define import OCRResult
 from .city_roaming import CityRoamingRewards
 from .navigation import GameNavigator
 from .training_options import DUNGEON_CATEGORIES
+from .training_route import find_lineup_start, is_stage_preview
 from .vision import Point, find_text, is_same_button, read_resource_balance
 
 
@@ -66,7 +67,7 @@ def read_weekly_remaining(fields: list[OCRResult]) -> int | None:
         word = "".join(item.text.split())
         if word in ("本周奖励次数已用尽", "本周领奖次数已用尽", "本周奖励已领完"):
             return 0
-        if not re.search(r"(?:本周|每周).*剩余.*次数|剩余.*(?:领奖|奖励|领取).*次数", word):
+        if not re.search(r"(?:本周|每周)(?:.*剩余.*次数|可收取奖励次数)|剩余.*(?:领奖|奖励|领取).*次数", word):
             continue
         if match := re.search(r"([0-3])/3$", word):
             return int(match[1])
@@ -94,13 +95,25 @@ def read_target(fields: list[OCRResult]) -> DungeonEntry | Literal[False] | None
         return None
     if not find_text(fields, "培养还需获取资源"):
         return None
-    y = rows[0].box[1] + rows[0].box[3] // 2
-    if not 255 <= y <= 519:
-        return None
-    names = [name for name in DUNGEON_CATEGORIES if read_near(fields, name, 445, y, 24)]
-    if len(names) != 1:
-        return None
-    return find_entry(fields, names[0], (1015, y), (913, y))
+    for row in rows:
+        y = row.box[1] + row.box[3] // 2
+        if not 255 <= y <= 519:
+            return None
+        names = [name for name in DUNGEON_CATEGORIES if read_near(fields, name, 445, y, 24)]
+        if len(names) == 1:
+            return find_entry(fields, names[0], (1015, y), (913, y))
+        if names or not is_overworld_source(fields, y):
+            return None
+    return False
+
+
+def is_overworld_source(fields: list[OCRResult], y: int) -> bool:
+    return any(
+        item.score >= 0.85 and 360 <= item.box[0] <= 530
+        and abs(item.box[1] + item.box[3] // 2 - y) <= 20
+        and "".join(item.text.split()).startswith("大世界")
+        for item in fields
+    )
 
 
 @dataclass
@@ -128,6 +141,8 @@ class TrainingPages:
         nav = self.navigator
         nav.wait_for_foreground(self.report)
         image = nav.capture()
+        if not nav.screen.in_world(image):
+            image = self.leave_interrupted_entry(image)
         if self.is_training(image):
             return
         if not self.find_tab(image):
@@ -144,6 +159,42 @@ class TrainingPages:
             nav.click_verified(tab, lambda fresh: is_same_button(tab, self.find_tab(fresh)))
             nav.wait(2)
         nav.wait_for(lambda fresh: self.is_training(fresh) or None, "无法确认历练页面。")
+
+    def return_after_settlement(self, dungeon: str) -> None:
+        nav = self.navigator
+
+        def identify(image: np.ndarray) -> str | None:
+            if nav.screen.in_world(image):
+                return "world"
+            if self.is_training(image):
+                return "training"
+            fields = nav.screen.read(image, (0, 0, 1280, 685))
+            if find_text(fields, dungeon) and is_stage_preview(fields, dungeon):
+                return "preview"
+            return None
+
+        page = nav.wait_for(identify, "结算后未确认主世界或历练页面。", timeout=60)
+        if page == "world":
+            nav.wait_for_world()
+            return
+        self.report("结算后已回到历练页面，正在退出至主世界")
+        nav.return_to_world(lambda image: identify(image) in ("preview", "training"))
+
+    def leave_interrupted_entry(self, image: np.ndarray) -> np.ndarray:
+        nav = self.navigator
+        for _ in range(2):
+            fields = nav.screen.read(image, (0, 0, 1280, 685))
+            if not find_lineup_start(fields) and not any(
+                find_text(fields, dungeon) and is_stage_preview(fields, dungeon) for dungeon in DUNGEON_CATEGORIES
+            ):
+                break
+            self.report("正在退出中断的历练准备页，返回待办事项重新核对目标")
+            nav.press_escape()
+            nav.wait(2.5)
+            image = nav.capture()
+            if nav.screen.in_world(image) or self.is_training(image):
+                break
+        return image
 
     def find_category(self, image: np.ndarray, category: str) -> Point | None:
         if not self.is_training(image):
@@ -211,7 +262,7 @@ class TrainingPages:
             f"未能核实「{dungeon or category}」的历练名称、精力和前往按钮。",
         )
         if entry is False:
-            self.report("当前培养目标无需继续历练")
+            self.report("当前培养目标没有可执行的历练，已跳过大世界采集和战斗")
             return None
         if DUNGEON_CATEGORIES[entry.dungeon] == "重案回顾" and self.weekly_exhausted(self.navigator.capture()):
             self.report("本周重案回顾奖励已领完，跳过本项")

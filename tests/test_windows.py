@@ -131,6 +131,16 @@ class WindowsTest(TemporaryInstallationTestCase):
         self.gui.SetForegroundWindow.assert_not_called()
         self.api.SetCursorPos.assert_not_called()
 
+    def test_reactivate_restores_only_the_verified_game_window(self):
+        self.gui.GetForegroundWindow.return_value = self.game.handle
+        self.gui.IsIconic.return_value = False
+        self.assertTrue(self.game.reactivate())
+        self.assertEqual(self.gui.ShowWindow.call_args_list, [
+            call(self.game.handle, win32con.SW_MINIMIZE), call(self.game.handle, win32con.SW_RESTORE)
+        ])
+        self.gui.SetForegroundWindow.assert_not_called()
+        self.api.SetCursorPos.assert_not_called()
+
     def test_denied_activation_or_unresponsive_game_blocks_hover(self):
         self.gui.GetForegroundWindow.return_value = 90
         for operation, code in (

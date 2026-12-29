@@ -1,7 +1,7 @@
 import unittest
 from itertools import count
 from pathlib import Path
-from unittest.mock import DEFAULT, Mock, patch
+from unittest.mock import DEFAULT, Mock, call, patch
 
 from maa.define import OCRResult, Rect
 
@@ -18,6 +18,7 @@ class GameSessionTest(unittest.TestCase):
         self.collection_tasks = {
             "PropertyIncome": self.session.collect_property_income,
             "WarrantRewards": self.session.collect_warrant_rewards,
+            "MailRewards": self.session.collect_mail_rewards,
             "CityRoamingRewards": self.session.collect_city_roaming_rewards,
         }
         self.launcher = Mock(spec=core.Window)
@@ -220,9 +221,26 @@ class GameSessionTest(unittest.TestCase):
         self.screen.find_start_button.return_value = (640, 507)
         with self.assertRaises(RuntimeError):
             self.session.start()
-        self.assertEqual(self.screen.click.call_count, 3)
+        self.assertEqual(self.screen.click.call_args_list, [call((640, 507)), call(core.WAKE_POINT), call((640, 507))])
+        self.game.reactivate.assert_called_once()
         self.game.request_close.assert_not_called()
         core.set_fullscreen.assert_not_called()
+
+    def test_title_retry_handles_controller_to_mouse_transition_and_stops_in_world(self):
+        self.screen.in_world.side_effect = [False, False, True, True]
+        self.screen.find_start_button.side_effect = [(640, 556)] + [(640, 506)] * 4
+        self.session.start()
+        self.assertEqual(self.screen.click.call_args_list, [call((640, 506)), call(core.WAKE_POINT)])
+        core.Combat.return_value.restore_pending.assert_called_once_with()
+
+    def test_retry_rechecks_update_dialog_after_activation(self):
+        self.screen.find_start_button.return_value = (640, 506)
+        notice = [OCRResult(Rect(500, 310, 280, 25), 0.96, "请重新启动游戏")]
+        for frames in ([notice], [[], notice]):
+            self.screen.read.side_effect = frames
+            self.assertFalse(self.session.click_start(self.screen, (640, 506), 1))
+        self.game.reactivate.assert_called_once()
+        self.screen.click.assert_not_called()
 
     def test_wake_then_normal_start_then_world(self):
         self.screen.in_world.side_effect = lambda image: self.screen.click.call_count >= 2

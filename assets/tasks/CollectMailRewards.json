@@ -1,0 +1,12 @@
+{
+    "task": [
+        {
+            "name": "CollectMailRewards",
+            "label": "✉️ 领取邮件奖励",
+            "group": ["Core"],
+            "entry": "CollectMailRewards",
+            "description": "一键领取「邮件」中的附件，跳过「雀鸟邮件」。不删除邮件，遇到自选奖励时停止。",
+            "default_check": false
+        }
+    ]
+}

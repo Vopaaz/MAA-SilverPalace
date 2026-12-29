@@ -11,9 +11,10 @@ from .display import set_fullscreen
 from .hotel.options import HotelOptions
 from .hotel.task import Hotel
 from .installation import Installation
+from .mail import MailRewards
 from .navigation import GameNavigator, RecoveredTaskFailure
 from .property_income import PropertyIncome
-from .title import TitleWake, has_title_notice
+from .title import WAKE_POINT, TitleWake, has_title_notice
 from .training import Training
 from .training_options import TrainingOptions
 from .training_route import TrainingRoute
@@ -76,6 +77,11 @@ class GameSession:
         navigator = self.create_navigator()
         task = CityRoamingRewards(navigator, self.report)
         navigator.run_with_recovery(task.collect, task.is_roaming, self.report)
+
+    def collect_mail_rewards(self) -> None:
+        navigator = self.create_navigator()
+        task = MailRewards(navigator, self.report)
+        navigator.run_with_recovery(task.collect, task.has_title, self.report)
 
     def run_coffee_workshop(self, options: CoffeeOptions) -> None:
         navigator = self.create_navigator()
@@ -202,31 +208,46 @@ class GameSession:
 
     def click_start(self, screen: Screen, point: Point, clicks: int) -> bool:
         if clicks >= 3:
-            raise RuntimeError("点击后仍停留在标题界面，请检查权限和游戏登录状态。")
+            raise RuntimeError("多次确认开始提示后仍停留在标题界面，请检查游戏登录状态。")
+        use_center = clicks == 1
         self.wait()
-        if not screen.window.hover_game_point(point):
+        if not screen.window.hover_game_point(WAKE_POINT if use_center else point):
             self.report("标题页按钮被遮挡或窗口未就绪，正在重试")
             self.wait(4)
             return False
         self.wait(0.4)
-        if screen.window.client_size() != TARGET_SIZE:
+        confirmed = self.confirm_title(screen)
+        if not confirmed:
             return False
+        if use_center:
+            self.report("仍在标题页，正在重新激活游戏窗口")
+            if not screen.window.reactivate():
+                return False
+            self.wait(1.2)
+            if not self.confirm_title(screen):
+                return False
+        self.wait()
+        target = WAKE_POINT if use_center else confirmed
+        if screen.window.get_visible_game_point(target) is None:
+            return False
+        screen.click(target)
+        self.report("已点击标题页开始按钮，等待进入主世界")
+        self.wait(6)
+        return True
+
+    def confirm_title(self, screen: Screen) -> Point | None:
+        if screen.window.client_size() != TARGET_SIZE:
+            return None
         try:
             image = screen.capture()
         except CaptureError:
-            return False
+            return None
         if image.shape[:2] != RECOGNITION_SIZE[::-1]:
-            return False
-        confirmed = screen.find_start_button(image)
-        if not confirmed or has_title_notice(screen.read(image, (0, 0, *RECOGNITION_SIZE))):
-            return False
-        self.wait()
-        if screen.window.get_visible_game_point(confirmed) is None:
-            return False
-        screen.click(confirmed)
-        self.report("已点击标题页开始按钮，等待进入主世界")
-        self.wait(4)
-        return True
+            return None
+        button = screen.find_start_button(image)
+        if not button or has_title_notice(screen.read(image, (0, 0, *RECOGNITION_SIZE))):
+            return None
+        return button
 
     def close(self, fullscreen: bool) -> None:
         self.wait()

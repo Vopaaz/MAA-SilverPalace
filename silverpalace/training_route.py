@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from maa.define import OCRResult
@@ -48,6 +49,34 @@ def find_button(fields: list[OCRResult], labels: tuple[str, ...], *, left: int, 
         if (point := find_text([item], label)) and point[0] >= left and point[1] >= top
     ]
     return points[0] if len(points) == 1 else None
+
+
+def find_enter(fields: list[OCRResult]) -> Point | None:
+    button = find_button(fields, ("进入历练", "开始历练", "进入挑战", "开始挑战"), left=700, top=450)
+    if button and abs(button[0] - 1112) <= 18 and abs(button[1] - 658) <= 5:
+        return 1112, 658
+    return button
+
+
+def find_lineup_start(fields: list[OCRResult]) -> Point | None:
+    title = find_text(fields, "搭档")
+    lineup = find_button(fields, ("快速编队",), left=800, top=610)
+    start = find_button(fields, ("开始战斗",), left=1030, top=610)
+    if not title or title[0] > 170 or title[1] > 85 or not lineup or not start:
+        return None
+    if abs(lineup[1] - start[1]) > 16 or abs(start[0] - 1143) > 45:
+        return None
+    check_training_prompt([f for f in fields if "".join(f.text.split()) != "调整反应釜"])
+    return None if any(w in ("确认", "取消", "确定") for w in read_words(fields)) else start
+
+
+def is_stage_preview(fields: list[OCRResult], dungeon: str) -> bool:
+    if not matches_dungeon(fields, dungeon) or not find_enter(fields):
+        return False
+    check_training_prompt(fields, dungeon_details=True)
+    words = read_words(fields)
+    return (any(word.rstrip("：:") == "奖励预览" for word in words)
+            and not any(word in words for word in ("确认", "取消", "确定")))
 
 
 def find_travel(fields: list[OCRResult], dungeon: str) -> Point | None:
@@ -173,15 +202,35 @@ class TrainingRoute:
             nav.hold_key(ord("W"), 0.3)
             nav.wait(0.6)
 
-    def open_stage(self, dungeon: str) -> None:
-        nav = self.navigator
-        point = nav.wait_for(
-            lambda image: self.read_map(image, dungeon),
-            f"地图中未找到「{dungeon}」的直接传送按钮，请先解锁该地点。",
+    def wait_for_destination(self, dungeon: str) -> Point | Literal["preview"]:
+        previous = None
+
+        def destination(image: np.ndarray) -> Point | Literal["preview"] | None:
+            nonlocal previous
+            if self.navigator.screen.in_world(image):
+                previous = None
+                return None
+            fields = self.navigator.screen.read(image, (0, 0, 1280, 720))
+            if is_stage_preview(fields, dungeon):
+                return "preview"
+            current = find_travel(fields, dungeon)
+            stable = previous is not None and is_same_button(previous, current)
+            previous = current
+            return current if stable else None
+
+        return self.navigator.wait_for(
+            destination,
+            f"未找到「{dungeon}」的选阶页或地图传送按钮。",
             timeout=15,
         )
+
+    def open_stage(self, dungeon: str) -> None:
+        nav = self.navigator
+        point = self.wait_for_destination(dungeon)
+        if point == "preview":
+            self.report(f"已直接打开「{dungeon}」选阶页")
+            return
         self.report(f"正在传送到「{dungeon}」")
-        nav.wait(0.8)
         self.start_travel(point, dungeon)
         nav.wait_for(lambda image: nav.screen.in_world(image) or None, "传送后未返回主世界。", timeout=80)
         nav.wait_for_world()

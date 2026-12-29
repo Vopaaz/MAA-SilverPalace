@@ -10,6 +10,9 @@ from .options import ENERGY_COST, WEEKLY_MAX
 from .rooms import Fields, check_notice, locate
 
 
+MAX_OFFER_SHARES = 2
+
+
 def is_weekly_panel(fields: Fields) -> bool:
     return bool(read_near(fields, "每周报酬", 450, 231) and read_near(fields, "功绩进度", 1069, 505)
                 and read_near(fields, "500", 391, 274) and read_near(fields, "3000", 889, 274))
@@ -106,7 +109,7 @@ class HotelRewards:
             raise RuntimeError("已达到住宿激励领取上限。")
         nav = self.navigator
         energy = nav.wait_for(lambda f: read_offer(self.read(f)), "未核对到住宿激励及精力消耗。")
-        shares = min(remaining, energy // ENERGY_COST, 2)
+        shares = min(remaining, energy // ENERGY_COST, MAX_OFFER_SHARES)
         if not shares:
             raise RuntimeError("当前精力不足，不补充精力。")
         point = (669, 506) if shares == 1 else (901, 506)

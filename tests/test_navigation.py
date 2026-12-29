@@ -5,7 +5,7 @@ from unittest.mock import Mock, call, patch
 import numpy as np
 from maa.define import OCRResult, Rect
 
-from silverpalace.navigation import GameNavigator, RecoveredTaskFailure
+from silverpalace.navigation import GameNavigator, RecoveredTaskFailure, UnrecoveredTaskFailure
 from silverpalace.vision import CaptureError, Screen
 from silverpalace.windows import TARGET_SIZE, Window
 
@@ -174,7 +174,7 @@ class NavigationTest(unittest.TestCase):
         with self.assertRaises(RecoveredTaskFailure):
             self.navigator.run_with_recovery(task, Mock(return_value=False), report)
         task.assert_called_once()
-        self.assertIn("未找到入口", report.call_args.args[0])
+        self.assertIn("**当前任务失败。未找到入口**", report.call_args.args[0])
         self.assertEqual(self.screen.in_world.call_count, 3)
         self.screen.press_escape.assert_not_called()
         self.screen.click.assert_not_called()
@@ -199,7 +199,7 @@ class NavigationTest(unittest.TestCase):
         for text in ("确认", "请选择一种奖励", "自选", "取消", "获得道具", "已获得"):
             with self.subTest(text=text):
                 self.screen.read.return_value = [OCRResult(Rect(630, 400, 40, 22), 0.99, text)]
-                with self.assertRaises((RuntimeError, TimeoutError)) as caught:
+                with self.assertRaises(UnrecoveredTaskFailure) as caught:
                     self.navigator.run_with_recovery(Mock(side_effect=TimeoutError()), Mock(return_value=True), Mock())
                 self.assertNotIsInstance(caught.exception, RecoveredTaskFailure)
         self.screen.press_escape.assert_not_called()

@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 import numpy as np
+from maa.define import OCRResult, Rect
 
 from silverpalace.reward_navigation import CameraAim, RewardSearch, RewardTarget, find_target
 
@@ -30,6 +31,14 @@ def make_beam_frame():
     return frame
 
 
+def make_distant_beam_frame(x, scale):
+    image = make_beam_frame()
+    image[np.all(image == 95, axis=2)] = (72, 76, 135)
+    rows = np.clip(np.rint((np.arange(720) - 331) / scale + 280).astype(int), 0, 719)
+    columns = np.clip(np.rint((np.arange(1280) - x) / scale + 353).astype(int), 0, 1279)
+    return image[rows[:, None], columns]
+
+
 class RewardTargetTest(unittest.TestCase):
     def test_marker_needs_neither_arrow_nor_distance(self):
         for x, y in ((175, 308), (1103, 306), (647, 119), (600, 241), (490, 536), (65, 655), (1220, 59)):
@@ -47,6 +56,45 @@ class RewardTargetTest(unittest.TestCase):
         frame[241:275] = 95
         frame[286:320] = 95
         self.assertIsNone(find_target(frame))
+
+    def test_beam_can_reflect_a_warm_environment_without_confusing_fire(self):
+        frame = make_beam_frame()
+        frame[:, :, 2] = frame[:, :, 1] + 3
+        self.assertTrue(beam(353).is_near(find_target(frame)))
+        self.assertIsNone(find_target(frame[:, :, ::-1]))
+
+    def test_distant_beam_stays_visible_against_warm_background_at_different_bearings(self):
+        for x, scale in ((191, 0.85), (640, 0.55), (1020, 0.7)):
+            with self.subTest(x=x, scale=scale):
+                image = make_distant_beam_frame(x, scale)
+                target = find_target(image)
+                self.assertFalse(target.is_marker)
+                self.assertAlmostEqual(target.point[0], x, delta=3)
+                self.assertIsNone(find_target(image[:, :, ::-1]))
+                image[310:326] = image[337:354] = (72, 76, 135)
+                self.assertIsNone(find_target(image))
+
+    def test_approaching_beam_keeps_its_bearing_without_a_chest_marker(self):
+        for scale in (2, 4):
+            frame = make_beam_frame()
+            crop = frame[220:340, 273:433]
+            enlarged = crop.repeat(scale, axis=0).repeat(scale, axis=1)
+            frame[:] = 95
+            frame[340 - 60 * scale:340 + 60 * scale, 660 - 80 * scale:660 + 80 * scale] = enlarged
+            target = find_target(frame)
+            self.assertFalse(target.is_marker)
+            self.assertAlmostEqual(target.point[0], 660, delta=6)
+
+    def test_clipped_beam_is_followed_only_near_the_tracked_direction(self):
+        image = make_beam_frame()
+        rows = np.rint((np.arange(720) - 95) / 5 + 280).astype(int)
+        columns = np.rint((np.arange(1280) - 640) / 5 + 353).astype(int)
+        close = image[rows[:, None], columns]
+        self.assertIsNone(find_target(close))
+        self.assertIsNone(find_target(close, 280))
+        tracked = find_target(close, 620)
+        self.assertAlmostEqual(tracked.point[0], 640, delta=6)
+        self.assertGreater(tracked.width, find_target(image).width)
 
     def test_turn_size_adapts_to_observed_response(self):
         aim = CameraAim()
@@ -95,6 +143,39 @@ class RewardSearchTest(unittest.TestCase):
         self.assertEqual(self.nav.turn_camera.call_count, 2)
         self.assertEqual(self.nav.hold_key.call_args_list, [call(ord("W"), 0.55), call(ord("W"), 0.36)])
 
+    def test_occluded_beam_is_reacquired_near_last_bearing_before_walking(self):
+        visible = make_distant_beam_frame(236, 1)
+        hidden = np.full_like(visible, 85)
+        centered = make_distant_beam_frame(614, 0.7)
+        self.nav.capture.side_effect = [visible, visible, hidden, hidden, hidden, centered, centered, centered]
+        self.assertEqual(self.search.search(Mock(side_effect=[None] * 7 + ["prompt"])), "prompt")
+        turns = [action.args[0] for action in self.nav.turn_camera.call_args_list]
+        self.assertEqual(len(turns), 2)
+        self.assertLess(turns[0], turns[1])
+        self.assertLess(turns[1], 0)
+        self.nav.hold_key.assert_called_once_with(ord("W"), 0.55)
+
+    def test_large_camera_response_updates_tracking_from_full_screen(self):
+        side = make_distant_beam_frame(236, 1)
+        centered = make_distant_beam_frame(627, 0.7)
+        self.nav.capture.side_effect = [side, side, *([centered] * 5)]
+        self.assertEqual(self.search.search(Mock(side_effect=[None] * 6 + ["prompt"])), "prompt")
+        self.nav.turn_camera.assert_called_once()
+        self.nav.hold_key.assert_called_once_with(ord("W"), 0.55)
+
+    def test_lost_beam_never_causes_blind_forward_steps(self):
+        for x in (220, 1050):
+            with self.subTest(x=x):
+                aim = CameraAim()
+                first = aim.turn_toward(beam(x))
+                corrections = [aim.continue_toward_center() for _ in range(5)]
+                self.assertGreater(first * corrections[0], 0)
+                self.assertEqual(corrections[-1], 0)
+                self.assertLessEqual(abs((first + sum(corrections)) * aim.pixels_per_unit), abs(x - 640) + 1)
+        with self.assertRaises(TimeoutError):
+            self.approach(beam(220), beam(220), *([None] * 40))
+        self.nav.hold_key.assert_not_called()
+
     def test_unconfirmed_light_or_bottom_edge_never_triggers_forward_movement(self):
         self.approach(beam(640), None, beam(640), marker(641, 550))
         self.nav.hold_key.assert_not_called()
@@ -107,14 +188,39 @@ class RewardSearchTest(unittest.TestCase):
         self.nav.hold_key.assert_not_called()
         self.nav.press_key.assert_not_called()
 
-    def test_repeated_beam_without_marker_stops_well_before_normal_step_limit(self):
+    def test_beam_growth_allows_more_steps_and_slows_down_near_the_prompt(self):
+        targets = [RewardTarget((588, 175), False, width)
+                   for width in (72, 86, 110, 137, 169, 192, 234, 285)]
+        self.assertEqual(self.approach(*(target for target in targets for _ in range(2))), "prompt")
+        self.assertEqual(self.nav.hold_key.call_count, 8)
+        self.nav.hold_key.assert_called_with(ord("W"), 0.36)
+        self.nav.turn_camera.assert_not_called()
+
+    def test_repeated_beam_without_growth_stops_even_with_small_changes(self):
         with self.assertRaises(TimeoutError):
-            self.approach(*([beam(640)] * 15))
+            self.approach(*(RewardTarget((640, 300), False, 120 + i % 5) for i in range(15)))
         self.assertEqual(self.nav.hold_key.call_count, 5)
         self.nav.press_key.assert_not_called()
 
     def test_lost_world_stops_all_input(self):
         self.nav.screen.in_world.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "停止移动"):
+            self.approach(*([marker(640)] * 4))
+        self.nav.hold_key.assert_not_called()
+        self.nav.turn_camera.assert_not_called()
+
+    def test_cleared_instance_has_no_world_wheel_and_still_requires_a_target(self):
+        self.nav.screen.in_world.return_value = False
+        objective = OCRResult(Rect(52, 171, 57, 17), 0.98, "历练完成")
+        self.nav.screen.read.return_value = [objective]
+        self.nav.wait_for.side_effect = lambda identify, *_: self.assertTrue(identify(self.nav.capture()))
+        with patch("silverpalace.reward_navigation.find_target", side_effect=[None, beam(642), beam(640)]):
+            self.assertEqual(self.search.search(Mock(side_effect=[None] * 4 + ["prompt"])), "prompt")
+        self.nav.hold_key.assert_called_once_with(ord("W"), 0.55)
+
+    def test_in_progress_objective_never_allows_reward_navigation(self):
+        self.nav.screen.in_world.return_value = False
+        self.nav.screen.read.return_value = [OCRResult(Rect(52, 171, 57, 17), 0.99, "历练未完成")]
         with self.assertRaisesRegex(RuntimeError, "停止移动"):
             self.approach(*([marker(640)] * 4))
         self.nav.hold_key.assert_not_called()

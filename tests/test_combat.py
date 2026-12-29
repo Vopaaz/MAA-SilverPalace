@@ -154,6 +154,20 @@ class CombatTest(unittest.TestCase):
         self.screen.click.assert_not_called()
         save.assert_not_called()
 
+    def test_confirm_current_lineup_once_before_the_battle(self):
+        lineup = [field("搭档", 92, 42), field("快速编队", 912, 658),
+                  field("调整反应釜", 87, 659), field("开始战斗", 1143, 658)]
+        self.screen.read.side_effect = [lineup, lineup, [field("历练完成")]]
+        self.combat.fight()
+        self.navigator.click_verified.assert_called_once()
+        button, verify = self.navigator.click_verified.call_args.args
+        self.assertEqual(button, (1143, 658))
+        self.screen.read.side_effect = [lineup, lineup[1:], [*lineup, field("补充精力")]]
+        self.assertTrue(verify(self.image))
+        self.assertFalse(verify(self.image))
+        with self.assertRaisesRegex(RuntimeError, "补充资源"):
+            verify(self.image)
+
     def test_battle_needs_two_consecutive_qualifying_frames(self):
         fight = [field("02:30"), field("0/10")]
         self.screen.read.side_effect = [fight, [], fight, [field("F 领取奖励")]]
@@ -189,6 +203,44 @@ class CombatTest(unittest.TestCase):
         self.assertEqual(identify_battle([field("击败所有敌人：10/10")]), BattleState.WON)
         self.assertIsNone(identify_battle([field("击败所有敌人：9/10")]))
         self.assertIsNone(identify_battle([field("10/10")]))
+
+    def test_victory_survives_ocr_punctuation_and_fragmentation(self):
+        for fields in (
+            [field("击败所有敌人；1/1", 110, 177, 0.84), field("2:33.94")],
+            [field("／3", 175, 177), field("击败所有敌人", 60, 176), field("：3", 120, 176)],
+            [field("消灭敌人 １２ ∕ １２", 110, 177)],
+        ):
+            self.assertEqual(identify_battle(fields), BattleState.WON)
+
+    def test_unrelated_counters_do_not_end_combat(self):
+        objective = field("击败所有敌人", 60, 176)
+        for fields in (
+            [objective, field("1/1", 120, 226)],
+            [objective, field("1/1", 740, 176)],
+            [field("剩余", 60, 176), field("敌人1/1", 120, 176)],
+            [field("敌人1/1", 120, 460)],
+        ):
+            self.assertIsNone(identify_battle(fields))
+        with self.assertRaises(RuntimeError):
+            identify_battle([field("击败所有敌人 1/1"), field("战斗失败")])
+
+    def test_enemy_progress_and_combat_controls_survive_a_missing_timer(self):
+        fields = [field("击败所有敌人·0/3", 110, 177), field("简化模式", 1080, 499)]
+        self.assertIsNone(identify_battle(fields))
+        self.assertEqual(identify_battle([*fields, field("锁定", 1200, 405)]), BattleState.ATTACK)
+
+    @patch("silverpalace.combat.find_reward_target")
+    def test_lost_victory_frame_requires_combat_then_world_and_reward(self, find_target):
+        fight = [field("02:30"), field("0/10")]
+        self.screen.read.side_effect = [[], fight, fight, [], [], []]
+        self.screen.in_world.side_effect = [False, True, True]
+        find_target.side_effect = [None, Mock()]
+        self.combat.fight()
+        self.assertEqual(self.screen.read.call_count, 6)
+        self.assertEqual(find_target.call_count, 2)
+        self.navigator.click_combat_button.assert_called_once_with(2)
+        self.navigator.hold_attack.assert_not_called()
+        self.navigator.hold_key.assert_not_called()
 
     def test_does_not_mistake_a_menu_timer_or_inventory_for_battle(self):
         counter = [field("0/10"), field("02:30")]

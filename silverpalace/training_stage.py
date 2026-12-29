@@ -1,6 +1,7 @@
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
+from statistics import median
 
 import numpy as np
 from maa.define import OCRResult
@@ -8,7 +9,7 @@ from maa.define import OCRResult
 from .navigation import GameNavigator
 from .training_pages import read_weekly_remaining
 from .training_rewards import read_price
-from .training_route import check_training_prompt, find_button, matches_dungeon, read_words
+from .training_route import find_enter, is_stage_preview, read_words
 from .vision import Point, find_text, is_same_button
 
 
@@ -45,11 +46,18 @@ def read_tiers(fields: list[OCRResult], dungeon: str) -> tuple[Tier, ...]:
     return tuple(rows)
 
 
-def find_enter(fields: list[OCRResult]) -> Point | None:
-    button = find_button(fields, ("进入历练", "开始历练", "进入挑战", "开始挑战"), left=700, top=450)
-    if button and abs(button[0] - 1112) <= 18 and abs(button[1] - 658) <= 5:
-        return 1112, 658
-    return button
+def first_tier_y(fields: list[OCRResult], dungeon: str) -> int:
+    origins = []
+    for item in fields:
+        x, y, _, height = item.box
+        if x >= 200 or item.score < 0.8 or dungeon not in item.text:
+            continue
+        number = read_tier(item.text[item.text.index(dungeon):], dungeon)
+        if number:
+            origin = y + height // 2 - 54 * (number - 1)
+            if 85 <= origin <= 130:
+                origins.append(origin)
+    return round(median(origins)) if origins else 95
 
 
 @dataclass
@@ -59,13 +67,7 @@ class TrainingStage:
 
     def read_preview(self, image: np.ndarray, dungeon: str) -> list[OCRResult]:
         fields = self.navigator.screen.read(image, (0, 0, 1280, 720))
-        if not matches_dungeon(fields, dungeon) or not find_enter(fields):
-            return []
-        check_training_prompt(fields, dungeon_details=True)
-        words = read_words(fields)
-        if not any(word.rstrip("：:") == "奖励预览" for word in words):
-            return []
-        if any(word in words for word in ("确认", "取消", "确定")):
+        if not is_stage_preview(fields, dungeon):
             return []
         return self.verify_tier_labels(image, fields, dungeon)
 
@@ -74,13 +76,14 @@ class TrainingStage:
     ) -> list[OCRResult]:
         if not find_text(fields, dungeon) or not find_text(fields, "敌方情报"):
             return []
-        result = [item for item in fields if item.box[0] >= 245 or not 75 <= item.box[1] < 390]
+        first_y = first_tier_y(fields, dungeon)
+        result = [item for item in fields if item.box[0] >= 245 or not first_y - 22 <= item.box[1] < first_y + 290]
         for tier in range(1, 7):
-            y = 97 + 54 * (tier - 1)
-            lock = image[y - 10:y + 10, 211:228, 2]
+            y = first_y + 54 * (tier - 1)
+            lock = image[y - 8:y + 12, 211:228, 2]
             if np.count_nonzero(lock > 49) > 20 and np.count_nonzero(lock < 38) > 20:
                 continue
-            caption = self.navigator.screen.read(image, (62, y - 15, 110, 26), line=True)
+            caption = self.navigator.screen.read(image, (62, y - 13, 110, 26), line=True)
             result.extend(item for item in caption if dungeon in item.text and read_tier(item.text, dungeon) == tier)
         return result
 

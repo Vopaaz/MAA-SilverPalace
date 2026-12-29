@@ -22,6 +22,7 @@ class TrainingTest(unittest.TestCase):
 
     def test_limit_with_odd_number_of_claims_and_natural_recovery(self):
         self.navigator.wait_for.side_effect = [120, 120, 61, 61, 31]
+        self.task.rewards.claim.side_effect = [120, 61]
         self.task.run(TrainingOptions("资金筹集", 2, 3))
         self.assertEqual(self.task.rewards.claim.call_args_list, [call(2, 60), call(1, 30)])
         self.assertEqual(self.task.stage.enter.call_args_list, [call("资金筹集", 2, False)] * 2)
@@ -29,12 +30,14 @@ class TrainingTest(unittest.TestCase):
 
     def test_all_uses_affordable_whole_claims(self):
         self.navigator.wait_for.side_effect = [89, 89, 29]
+        self.task.rewards.claim.return_value = 89
         self.task.run(TrainingOptions("实战锻炼", None, None))
         self.task.rewards.claim.assert_called_once_with(2, 60)
         self.task.combat.fight.assert_called_once_with()
 
     def test_matching_entrance_avoids_teleport_and_rechecks_in_world(self):
         self.navigator.wait_for.side_effect = [50, 50, 20]
+        self.task.rewards.claim.return_value = 50
         self.task.route.is_near_entrance.return_value = True
         self.task.run(TrainingOptions("实战锻炼", None, 1))
         self.task.pages.go_to.assert_not_called()
@@ -52,21 +55,32 @@ class TrainingTest(unittest.TestCase):
 
     def test_weekly_limit_prevents_further_fights(self):
         self.navigator.wait_for.side_effect = [180, 180, 120, 120]
+        self.task.rewards.claim.return_value = 180
         self.task.stage.enter.side_effect = [True, False]
         self.task.run(TrainingOptions("告别与焚毁", 1, None))
         self.task.rewards.claim.assert_called_once_with(1, 60)
+        self.task.pages.return_after_settlement.assert_called_once_with("告别与焚毁")
         self.task.combat.fight.assert_called_once_with()
         self.assertEqual(self.task.stage.enter.call_args_list, [call("告别与焚毁", 1, True)] * 2)
 
     def test_follow_rechecks_after_single_claim_and_uses_weekly_if_requested(self):
         self.navigator.wait_for.side_effect = [240, 240, 210, 210, 150, 150]
+        self.task.rewards.claim.side_effect = [240, 210]
         self.task.pages.select_dungeon.side_effect = ["护卫的刚韧", "护卫的刚韧", "永恒与瞬息", None]
         self.task.run(TrainingOptions(None, None, None))
         self.assertEqual(self.task.rewards.claim.call_args_list, [call(1, 30), call(1, 60)])
         self.assertEqual(self.task.route.open_stage.call_args_list, [call("护卫的刚韧"), call("永恒与瞬息")])
 
+    def test_weekly_charge_excludes_energy_recovered_during_battle(self):
+        self.navigator.wait_for.side_effect = [176, 176, 119]
+        self.task.rewards.claim.return_value = 178
+        self.task.run(TrainingOptions("告别与焚毁", None, 1))
+        self.task.rewards.claim.assert_called_once_with(1, 60)
+        self.task.pages.return_after_settlement.assert_called_once_with("告别与焚毁")
+
     def test_missing_energy_change_stops_before_repeat(self):
         self.navigator.wait_for.side_effect = [120, 120, 120]
+        self.task.rewards.claim.return_value = 120
         with self.assertRaisesRegex(RuntimeError, "结算精力变化异常"):
             self.task.run(TrainingOptions("动机分析", 2, None))
         self.task.rewards.claim.assert_called_once_with(2, 60)

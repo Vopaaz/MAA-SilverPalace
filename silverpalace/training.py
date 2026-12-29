@@ -105,15 +105,17 @@ class Training:
         if not self.stage.enter(plan.dungeon, tier, plan.weekly):
             return False
         self.combat.fight()
+        energy_before_claim = self.rewards.claim(plan.multiplier, plan.cost)
+        self.pages.return_after_settlement(plan.dungeon)
         self.destination = None
-        self.rewards.claim(plan.multiplier, plan.cost)
-        self.verify_spend(plan)
+        self.verify_spend(energy_before_claim, plan.cost)
         return True
 
-    def verify_spend(self, plan: TrainingPlan) -> None:
+    def verify_spend(self, energy_before_claim: int, cost: int) -> None:
         self.pages.open()
         energy = self.navigator.wait_for(self.pages.read_energy, "结算后无法确认剩余精力。")
         self.navigator.return_to_world(self.pages.is_training)
-        spent = plan.energy - energy
-        if not plan.cost - 2 <= spent <= plan.cost:
-            raise RuntimeError(f"结算精力变化异常，预计消耗 {plan.cost}，实际减少 {spent}，停止重复挑战。")
+        spent = energy_before_claim - energy
+        if not cost - 2 <= spent <= cost:
+            raise RuntimeError(f"结算精力变化异常，预计消耗 {cost}，实际减少 {spent}，停止重复挑战。")
+        self.report(f"结算后剩余精力 {energy}")

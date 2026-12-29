@@ -8,7 +8,7 @@ from ..training_pages import read_near
 from ..vision import find_text, is_same_button, requires_reward_selection
 from .rooms import (
     Fields, can_confirm_card, card_description, card_page, check_notice, choose_card, choose_dialogue,
-    locate, provides_sustain,
+    Choice, find_progress_action, is_event_dialogue, locate, provides_sustain, read_room,
 )
 
 
@@ -29,11 +29,9 @@ def can_confirm(image: np.ndarray, fields: Fields) -> bool:
 
 
 def is_card_notice(fields: Fields) -> bool:
-    return bool(read_near(fields, "获得礼宾卡", 641, 38)
-                and read_near(fields, "点击空白处关闭", 639, 591)
-                and locate(fields, 550, 270, 731, 301)
-                and not requires_reward_selection(fields)
-                and not can_confirm_card(fields))
+    action = find_progress_action(fields)
+    card = card_page(fields) or any(c.label.startswith("获得") for c in locate(fields, 380, 10, 900, 100))
+    return bool(card and action and action.label == "关闭提示" and not requires_reward_selection(fields))
 
 
 def is_reshape(fields: Fields) -> bool:
@@ -47,28 +45,40 @@ class HotelEncounter:
     read: Callable[[np.ndarray], Fields]
     attacks: int = 0
     has_sustain: bool = False
+    pending_card: str | None = None
+    pending_sustain: bool = False
 
     def act(self, image: np.ndarray, fields: Fields) -> bool:
         check_notice(fields)
-        if is_card_notice(fields):
+        action = find_progress_action(fields)
+        if action and action.label == "关闭提示":
             self.attacks = 0
-            nav = self.combat.navigator
-            nav.click_verified((639, 591), lambda f: is_card_notice(self.read(f)))
-            nav.wait(1.6)
-            return True
+            self.pending_card = None
+            return self.advance_prompt(action)
         if state := read_battle(fields):
             self.combat.perform_action(state, self.attacks)
             self.attacks += 1
             self.combat.navigator.wait(0.16)
             return True
-        if card_page(fields) or is_reshape(fields):
+        page = card_page(fields)
+        if page or is_reshape(fields):
             self.attacks = 0
-            self.select_card(image, fields)
-            return True
+            if can_confirm(image, fields) and (not page or page == self.pending_card):
+                return self.confirm_card(page)
+            if page and self.select_card(page):
+                return True
+            return bool(action and self.advance_prompt(action))
+        self.pending_card = None
         if dialogue := choose_dialogue(fields):
             def unchanged(frame: np.ndarray) -> bool:
-                current = choose_dialogue(self.read(frame))
-                return bool(current and current.label == dialogue.label and is_same_button(current.point, dialogue.point))
+                fresh = self.read(frame)
+                current = choose_dialogue(fresh)
+                if not current or not is_same_button(current.point, dialogue.point):
+                    return False
+                before, after = read_room(fields), read_room(fresh)
+                if before and after and before != after:
+                    return False
+                return current.label == dialogue.label or (is_event_dialogue(fields) and is_event_dialogue(fresh))
 
             nav = self.combat.navigator
             nav.click_verified(dialogue.point, unchanged)
@@ -76,28 +86,45 @@ class HotelEncounter:
             return True
         return False
 
-    def select_card(self, image: np.ndarray, fields: Fields) -> None:
-        nav = self.combat.navigator
-        page = card_page(fields)
-        sustain = False
-        if page:
-            nav.wait(0.75)
-            current = self.read(nav.capture())
-            choice = choose_card(current, need_sustain=not self.has_sustain)
-            if not choice or choice.label != page:
-                return
-            sustain = provides_sustain(card_description(current, choice.point[0]))
-            nav.click_verified(choice.point, lambda f: card_page(self.read(f)) == page)
-            nav.wait(0.8)
-        elif not can_confirm(image, fields):
-            return
+    def advance_prompt(self, action: Choice) -> bool:
+        def unchanged(frame: np.ndarray) -> bool:
+            fields = self.read(frame)
+            check_notice(fields)
+            current = find_progress_action(fields)
+            return bool(current and current.label == action.label and is_same_button(action.point, current.point))
 
+        nav = self.combat.navigator
+        nav.click_verified(action.point, unchanged)
+        nav.wait(1.6)
+        return True
+
+    def select_card(self, page: str) -> bool:
+        nav = self.combat.navigator
+        nav.wait(0.75)
+        current = self.read(nav.capture())
+        choice = choose_card(current, need_sustain=not self.has_sustain)
+        if not choice or choice.label != page or is_card_notice(current):
+            return False
+
+        def unchanged(frame: np.ndarray) -> bool:
+            fresh = self.read(frame)
+            return card_page(fresh) == page and not is_card_notice(fresh)
+
+        nav.click_verified(choice.point, unchanged)
+        self.pending_card = page
+        self.pending_sustain = provides_sustain(card_description(current, choice.point[0]))
+        nav.wait(0.8)
+        return True
+
+    def confirm_card(self, page: str | None) -> bool:
         def ready(frame: np.ndarray) -> bool:
             current = self.read(frame)
             same_page = card_page(current) == page if page else is_reshape(current)
-            return same_page and can_confirm(frame, current)
+            return same_page and not is_card_notice(current) and can_confirm(frame, current)
 
-        nav.wait_for(lambda f: ready(f) or None, "旅馆卡片未选中，不点击确认。", 4)
+        nav = self.combat.navigator
         nav.click_verified((1143, 658), ready)
-        self.has_sustain = self.has_sustain or sustain
+        self.has_sustain = self.has_sustain or bool(page and self.pending_sustain)
+        self.pending_card = None
         nav.wait(3.8)
+        return True

@@ -1,9 +1,11 @@
 import json
 import unittest
+from itertools import product
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from scripts.sync_project import sync_project
+from silverpalace.hotel.options import HotelOptions
 from silverpalace.training_options import DUNGEON_CATEGORIES, TrainingOptions
 
 
@@ -81,6 +83,7 @@ class CoreProjectBindingsTest(unittest.TestCase):
             ("RunHotel", False),
             ("CollectWarrantRewards", False),
             ("CollectCityRoamingRewards", False),
+            ("CollectMailRewards", False),
             ("CloseGame", False),
         ]
         self.assertEqual([(task["name"], task["default_check"]) for task in self.tasks], expected)
@@ -112,7 +115,7 @@ class CoreProjectBindingsTest(unittest.TestCase):
         self.assertEqual(mode["default_case"], "Windowed1080p")
 
     def test_collection_tasks_have_no_options_or_parameters(self):
-        for name in ("CollectPropertyIncome", "CollectWarrantRewards", "CollectCityRoamingRewards"):
+        for name in ("CollectPropertyIncome", "CollectWarrantRewards", "CollectCityRoamingRewards", "CollectMailRewards"):
             with self.subTest(task=name):
                 collect = next(task for task in self.tasks if task["name"] == name)
                 self.assertEqual(collect["entry"], name)
@@ -133,18 +136,51 @@ class CoreProjectBindingsTest(unittest.TestCase):
         self.assertEqual(amount["inputs"][0]["default"], "20")
         self.assertEqual(amount["pipeline_override"]["RunCoffeeWorkshop"]["attach"], {"limit": "{limit}"})
 
-    def test_hotel_goal_controls_run_and_energy_options(self):
+    def test_hotel_limit_controls_reward_and_stop_options(self):
         task = next(task for task in self.tasks if task["name"] == "RunHotel")
         self.assertFalse(task["default_check"])
-        self.assertEqual(task["option"], ["HotelGoal", "HotelWing", "HotelDifficulty"])
-        weekly, books = self.options["HotelGoal"]["cases"]
-        self.assertEqual(weekly["option"], ["HotelRuns", "HotelBonus"])
-        self.assertEqual(books["option"], ["HotelEnergy"])
-        self.assertEqual(self.options["HotelBonus"]["default_case"], "No")
-        self.assertEqual(self.options["HotelRuns"]["default_case"], "All")
-        self.assertEqual(self.pipeline["RunHotel"]["attach"], {
-            "goal": "weekly", "runs": "all", "wing": "辉煌岁月", "difficulty": "auto", "claims": "off",
-        })
+        self.assertEqual(task["option"], ["HotelWing", "HotelDifficulty", "HotelRunLimit"])
+        unlimited, fixed, weekly = self.options["HotelRunLimit"]["cases"]
+        self.assertEqual(self.options["HotelRunLimit"]["default_case"], weekly["name"])
+        self.assertEqual(weekly["option"], ["HotelClaimRewards"])
+        self.assertEqual(fixed["option"], ["HotelRunCount", "HotelClaimRewards"])
+        self.assertEqual(unlimited["option"], ["HotelRequiredRewards", "HotelEnergy", "HotelRequiredStop"])
+        for name in ("HotelRequiredRewards", "HotelRequiredStop"):
+            self.assertEqual(self.options[name]["default_case"], "Yes")
+            self.assertEqual([c["name"] for c in self.options[name]["cases"]], ["Yes"])
+        self.assertEqual(self.options["HotelClaimRewards"]["cases"][0]["option"], ["HotelEnergy", "HotelStopAfterClaims"])
+        self.assertEqual(self.options["HotelClaimRewards"]["default_case"], "No")
+        self.assertEqual(self.options["HotelStopAfterClaims"]["default_case"], "No")
+        self.assertEqual(self.options["HotelRunCount"]["inputs"][0]["default"], "1")
+        self.assertEqual(self.options["HotelWing"]["default_case"], "Auto")
+        self.assertIn("最高已解锁", self.options["HotelDifficulty"]["description"])
+        default = self.pipeline["RunHotel"]["attach"]
+        self.assertEqual(HotelOptions.from_params(default), HotelOptions("auto", "auto", "weekly", 0, False))
+        overrides = unlimited["pipeline_override"]["RunHotel"]["attach"]
+        self.assertEqual(HotelOptions.from_params({**default, **overrides, "claims": "all"}),
+                         HotelOptions("auto", "auto", "unlimited", None, True))
+
+    def test_all_hotel_configuration_paths_set_complete_parameters(self):
+        def combinations(names):
+            for parts in product(*(variants(name) for name in names)):
+                yield {key: value for part in parts for key, value in part.items()}
+
+        def variants(name):
+            option = self.options[name]
+            for case in option.get("cases", [option]):
+                params = case.get("pipeline_override", {}).get("RunHotel", {}).get("attach", {})
+                inputs = {item["name"]: item["default"] for item in case.get("inputs", [])}
+                values = {key: val.format(**inputs) if isinstance(val, str) else val for key, val in params.items()}
+                for nested in combinations(case.get("option", [])):
+                    yield {**values, **nested}
+
+        task = next(task for task in self.tasks if task["name"] == "RunHotel")
+        configs = [HotelOptions.from_params(params) for params in combinations(task["option"])]
+        self.assertEqual(len(set(configs)), 4 * 9 * (2 + 5 + 5))
+        for config in configs:
+            if config.run_limit == "unlimited":
+                self.assertTrue(config.stop_after_claims)
+                self.assertNotEqual(config.claims, 0)
 
     def test_training_options_match_the_supported_catalogue(self):
         task = next(task for task in self.tasks if task["name"] == "RunTraining")

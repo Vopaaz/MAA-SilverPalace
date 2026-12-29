@@ -11,6 +11,7 @@
                 { "name": "RunHotel", "enabled": false },
                 { "name": "CollectWarrantRewards", "enabled": false },
                 { "name": "CollectCityRoamingRewards", "enabled": false },
+                { "name": "CollectMailRewards", "enabled": false },
                 { "name": "CloseGame", "enabled": false }
             ]
         }

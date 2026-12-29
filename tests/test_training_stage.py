@@ -4,8 +4,9 @@ from unittest.mock import Mock
 import numpy as np
 from maa.define import OCRResult, Rect
 
+from silverpalace.navigation import ClickTargetChanged
 from silverpalace.training_stage import TrainingStage, read_tier, read_tiers
-from silverpalace.training_rewards import TrainingRewards, find_claim, find_exit, read_claim_row, read_price
+from silverpalace.training_rewards import ClaimSelection, TrainingRewards, find_claim, find_exit, read_claim_row, read_price
 
 
 def word(text, x=660, y=360, score=0.99):
@@ -52,6 +53,31 @@ class StageTest(unittest.TestCase):
         self.assertEqual(self.stage.choose_tier(fields, "实战锻炼", None).number, 3)
         self.preview = [*self.preview[:-2], word("消耗：吃30", 1113, 621), self.preview[-1]]
         self.assertIsNone(self.stage.ready_preview(self.frame, "实战锻炼", False))
+
+    def test_weekly_counter_shifts_tier_labels_locks_and_selection(self):
+        fields = [
+            word("告别与焚毁", 108, 42), word("本周可收取奖励次数：3/3", 100, 79),
+            word("告别与焚毁·一阶", 118, 114), word("告别与焚毁·二阶", 118, 168),
+            word("V1告别与焚毁·六阶", 105, 384), word("新", 230, 206),
+            word("告别与焚毁·三阶", 1034, 80), word("敌方情报", 997, 217),
+            word("奖励预览：", 1002, 522), word("消耗：.60", 1113, 621), word("进入历练", 1112, 658),
+        ]
+        for y in (276, 330, 384):
+            self.frame[y - 6:y + 5, 211:228] = 68
+
+        def recognize(image, region, *, line=False):
+            if not line:
+                return fields
+            y = region[1] + region[3] // 2
+            self.assertIn(y, (114, 168, 222))
+            return [word("告别与焚毁·" + "一二三"[(y - 114) // 54] + "阶", 117, y)]
+
+        self.nav.screen.read.side_effect = recognize
+        preview = self.stage.ready_preview(self.frame, "告别与焚毁", True)
+        self.assertEqual(self.stage.choose_tier(preview, "告别与焚毁", None).number, 3)
+        self.assertEqual(self.stage.selected_button(self.frame, "告别与焚毁", 3, True), (1112, 658))
+        self.assertIsNone(self.stage.selected_button(self.frame, "告别与焚毁", 3, False))
+        self.assertIsNone(read_price([word("消耗：0.60")]))
 
     def test_new_unlocked_tier_beats_previously_cleared_tiers(self):
         fields = [
@@ -126,7 +152,7 @@ class RewardTest(unittest.TestCase):
 
     def test_only_confirm_exact_cost(self):
         self.assertEqual(read_claim_row(self.fields, 2, 60), 408)
-        self.assertEqual(find_claim(self.frame, self.fields, 1, 30), (753, 507))
+        self.assertEqual(find_claim(self.frame, self.fields, 1, 30), ClaimSelection((753, 507), 240))
         self.assertIsNone(find_claim(self.frame, self.fields, 2, 60))
         self.assertIsNone(find_claim(self.frame, self.fields, 1, 60))
         self.assertIsNone(read_price([word("30"), word("60")]))
@@ -135,11 +161,11 @@ class RewardTest(unittest.TestCase):
         self.frame[400:416, 868:884] = (138, 195, 217)
         self.assertIsNone(find_claim(self.frame, self.fields, 2, 60))
         self.frame[310:326, 868:884] = 0
-        self.assertEqual(find_claim(self.frame, self.fields, 2, 60), (753, 507))
+        self.assertEqual(find_claim(self.frame, self.fields, 2, 60), ClaimSelection((753, 507), 240))
         low = [*self.fields[:2], word("59/240", 1190, 39), *self.fields[3:]]
         self.assertIsNone(find_claim(self.frame, low, 2, 60))
         self.fields[2] = word("65/240(", 1190, 39)
-        self.assertEqual(find_claim(self.frame, self.fields, 2, 60), (753, 507))
+        self.assertEqual(find_claim(self.frame, self.fields, 2, 60), ClaimSelection((753, 507), 65))
         self.fields[2] = word("59/240(", 1190, 39)
         self.assertIsNone(find_claim(self.frame, self.fields, 2, 60))
 
@@ -174,6 +200,47 @@ class RewardTest(unittest.TestCase):
         nav.screen.read.side_effect = [[], [word("领取奖励", 735, 331)]]
         self.assertIsNone(rewards.identify(self.frame))
 
+    def test_claim_rereads_only_digits_when_energy_icon_is_recognized_as_a_number(self):
+        nav = Mock()
+        rewards = TrainingRewards(nav, Mock())
+        merged = [*self.fields[:2], word("4240/240 +", 1190, 39, 0.862), *self.fields[3:]]
+        nav.screen.read.side_effect = [merged, [word("240/240", 1190, 39)], merged, [word("29/240", 1190, 39)]]
+        self.assertEqual(find_claim(self.frame, rewards.read_dialog(self.frame), 1, 30), ClaimSelection((753, 507), 240))
+        self.assertIsNone(find_claim(self.frame, rewards.read_dialog(self.frame), 1, 30))
+        self.assertIsNone(find_claim(self.frame, merged, 1, 30))
+
+    def test_only_retries_pre_click_verification_and_never_repeats_after_submission(self):
+        nav = Mock()
+        nav.capture.return_value = self.frame
+        nav.screen.read.return_value = self.fields
+        nav.wait_for.side_effect = lambda recognize, *args, **kwargs: recognize(self.frame)
+        nav.click_verified.side_effect = [ClickTargetChanged(), None]
+        rewards = TrainingRewards(nav, Mock())
+        rewards.open = Mock()
+        rewards.leave = Mock(side_effect=TimeoutError())
+        with self.assertRaises(TimeoutError):
+            rewards.claim(1, 30)
+        rewards.open.assert_called_once()
+        self.assertEqual(nav.click_verified.call_count, 2)
+        rewards.leave.assert_called_once()
+
+    def test_energy_regeneration_before_click_uses_reverified_balance(self):
+        nav = Mock()
+        nav.wait_for.side_effect = lambda recognize, *args: recognize(self.frame)
+        before = [*self.fields[:2], word("177/240", 1190, 39), *self.fields[3:]]
+        after = [*self.fields[:2], word("178/240", 1190, 39), *self.fields[3:]]
+        nav.capture.return_value = self.frame
+        nav.screen.read.side_effect = [before, before, after, after, after]
+
+        def click(button, verify):
+            if not verify(self.frame):
+                raise ClickTargetChanged()
+            nav.screen.click(button)
+
+        nav.click_verified.side_effect = click
+        self.assertEqual(TrainingRewards(nav, Mock()).submit_claim(1, 30), 178)
+        nav.screen.click.assert_called_once_with((753, 507))
+
     def test_claim_rechecks_selected_amount_after_hover(self):
         nav = Mock()
         nav.capture.return_value = self.frame
@@ -187,6 +254,20 @@ class RewardTest(unittest.TestCase):
         self.assertTrue(verify(self.frame))
         self.assertFalse(verify(np.zeros_like(self.frame)))
         nav.click_verified.assert_called_once()
+
+    def test_single_confirmation_requires_completed_reward_screen(self):
+        rewards = [word("获得", 639, 189), word("300", 831, 453), word("确认", 640, 658)]
+        for title in ("历练成功", "历练成坊"):
+            result = [word(title, 638, 158), *rewards]
+            self.assertEqual(find_exit(result), (640, 658))
+            for index in range(len(result)):
+                self.assertIsNone(find_exit(result[:index] + result[index + 1:]))
+            for label in ("取消", "放弃奖励", "再来一次"):
+                self.assertIsNone(find_exit([*result, word(label)]))
+        self.assertIsNone(find_exit([word("历练失败", 638, 158), *rewards]))
+        self.assertIsNone(find_exit([word("历练成功"), *rewards]))
+        with self.assertRaises(RuntimeError):
+            find_exit([word("历练成功", 638, 158), *rewards, word("补充精力")])
 
     def test_exit_does_not_retry_or_forfeit(self):
         self.assertIsNone(find_exit(self.fields))

@@ -96,10 +96,26 @@ class GameActionTest(unittest.TestCase):
 
     def test_hotel_uses_current_task_options_and_existing_game(self):
         self.context.get_node_data.return_value = {
-            "attach": {"goal": "books", "runs": "all", "wing": "摩登时代", "difficulty": "highest", "claims": "2"}
+            "attach": {"stop_after_claims": True, "run_limit": "unlimited", "wing": "摩登时代", "difficulty": "highest", "claims": "2"}
         }
-        self.assert_uses_running_game("RunHotel", call.run_hotel(HotelOptions(False, None, "摩登时代", "highest", 2)))
+        self.assert_uses_running_game("RunHotel", call.run_hotel(HotelOptions("摩登时代", "highest", "unlimited", 2, True)))
         self.context.get_node_data.assert_called_once_with("RunHotel")
+
+    def test_unrecovered_hotel_reports_failure_before_stopping_any_queued_action(self):
+        self.context.get_node_data.return_value = {
+            "attach": {"stop_after_claims": False, "run_limit": "1", "wing": "辉煌岁月", "difficulty": "3", "claims": "off"}
+        }
+        self.session.run_hotel.side_effect = actions.UnrecoveredTaskFailure("未确认主世界")
+        for next_task in ("RunHotel", "StartGame", "CollectMailRewards", "CloseGame"):
+            with self.subTest(next_task=next_task):
+                self.action = actions.GameAction()
+                self.context.tasker.post_stop.reset_mock()
+                self.session.reset_mock()
+                self.assertFalse(self.run_action("RunHotel", {}))
+                self.context.tasker.post_stop.assert_not_called()
+                self.assertFalse(self.run_action(next_task, {"fullscreen": False}))
+                self.context.tasker.post_stop.assert_called_once()
+                self.assertEqual(self.session.method_calls, [call.run_hotel(HotelOptions("辉煌岁月", "3", 1, 0, False))])
 
     def test_repeated_training_reads_each_tasks_own_merged_options(self):
         self.context.get_node_data.side_effect = [
@@ -150,6 +166,9 @@ class GameActionTest(unittest.TestCase):
 
     def test_city_roaming_alone_only_uses_the_running_game(self):
         self.assert_uses_running_game("CollectCityRoamingRewards", call.collect_city_roaming_rewards())
+
+    def test_mail_alone_only_uses_the_running_game(self):
+        self.assert_uses_running_game("CollectMailRewards", call.collect_mail_rewards())
 
     def assert_uses_running_game(self, name, expected_call):
         self.assertTrue(self.run_action(name, {}))

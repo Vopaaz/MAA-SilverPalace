@@ -5,11 +5,11 @@ from typing import Sequence
 from maa.define import OCRResult
 
 from ..training_pages import read_near
-from ..vision import Point, find_text
+from ..vision import Point, find_text, requires_reward_selection
 
 
 Fields = Sequence[OCRResult]
-BATTLES = ("战斗", "精英战斗", "首领战斗", "战斗无尽", "无伤战斗")
+BATTLES = ("战斗", "精英战斗", "首领战斗", "战斗无尽", "无伤战斗", "战斗困难")
 DOORS = (*BATTLES, "补给商店", "随机事件")
 CARDS = ("催化剂选择", "礼宾卡选择", "纪念品选择")
 
@@ -48,9 +48,11 @@ def check_notice(fields: Fields) -> None:
 
 def read_room(fields: Fields) -> tuple[int, int] | None:
     parts = sorted(locate(fields, 20, 98, 90, 126), key=lambda c: c.point)
-    match = re.fullmatch(r"(\d{1,2})/(8|12|13)", "".join(c.label for c in parts))
-    if match and 1 <= int(match[1]) <= int(match[2]):
-        return int(match[1]), int(match[2])
+    labels = [c.label for c in parts]
+    for label in ["".join(labels), *labels]:
+        match = re.fullmatch(r"(\d{1,2})/(8|12|13)", label)
+        if match and 1 <= int(match[1]) <= int(match[2]):
+            return int(match[1]), int(match[2])
     return None
 
 
@@ -59,7 +61,10 @@ def read_objective(fields: Fields) -> str:
 
 
 def normalize_door(choice: Choice) -> Choice:
-    return Choice(re.sub(r"[·•.・-]", "", choice.label), choice.point)
+    label = re.sub(r"[·•.・-]", "", choice.label)
+    if label == "首领战":
+        return Choice("首领战斗", choice.point)
+    return Choice("战斗困难" if label in ("战斗困", "斗困难") else label, choice.point)
 
 
 def find_door(fields: Fields) -> Choice | None:
@@ -82,7 +87,11 @@ def find_interaction(fields: Fields) -> str | None:
 
 
 def card_page(fields: Fields) -> str | None:
-    return next((name for name in CARDS if find_text(fields, name)), None)
+    known = next((name for name in CARDS if find_text(fields, name)), None)
+    if known or not can_confirm_card(fields):
+        return known
+    headings = locate(fields, 55, 16, 325, 78)
+    return next((c.label for c in headings if c.label.endswith("选择")), None)
 
 
 def provides_sustain(text: str) -> bool:
@@ -111,46 +120,57 @@ def choose_card(fields: Fields, need_sustain: bool = True) -> Choice | None:
     cards = []
     for x in (335, 640, 945):
         description = card_description(fields, x)
-        if len(description) > 4:
+        if description:
             cards.append((rate_card(description, need_sustain), Choice(page, (x, 303))))
     return max(cards, key=lambda item: item[0])[1] if cards else None
 
 
 def can_confirm_card(fields: Fields) -> bool:
-    return any(c.label in ("F确认", "确认") for c in locate(fields, 1110, 638, 1175, 681))
+    return any(c.label.lstrip("FA") in ("确认", "确定", "继续") for c in locate(fields, 1080, 620, 1220, 690))
+
+
+def find_progress_action(fields: Fields) -> Choice | None:
+    words = "".join(item.text for item in fields if item.score >= 0.5).replace(" ", "")
+    blocked = ("精力", "晶体", "支付", "购买", "兑换", "充值", "破幕", "终止", "结算", "退出", "放弃",
+               "重新挑战", "复活", "自选奖励", "登记入住", "续订客房")
+    if any(term in words for term in blocked):
+        return None
+    if not can_confirm_card(fields) and not requires_reward_selection(fields):
+        for button in locate(fields, 210, 300, 1240, 690):
+            if re.fullmatch(r"(?:请)?(?:点击|轻触|单击)(?:任意|空白|屏幕).{0,5}(?:继续|关闭)", button.label):
+                return Choice("关闭提示", button.point)
+    labels = ("继续", "继续前进", "下一步", "知道了", "我知道了", "确认", "确定")
+    buttons = locate(fields, 245, 350, 1220, 690)
+    return next((Choice(label, button.point) for label in labels for button in buttons
+                 if button.label.lstrip("FA") == label), None)
 
 
 def is_event_dialogue(fields: Fields) -> bool:
-    return bool(read_room(fields) and find_text(fields, "进度") and find_text(fields, "随机事件")
+    progress = any(c.label == "进度" for c in locate(fields, 20, 60, 90, 100))
+    return bool((progress or read_room(fields)) and find_text(fields, "随机事件")
                 and locate(fields, 380, 550, 565, 579) and locate(fields, 390, 580, 925, 635))
-
-
-def choose_event_answer(lines: tuple[Choice, ...], options: tuple[Choice, ...]) -> Choice | None:
-    dialogue = "".join(c.label for c in sorted(lines, key=lambda c: c.point))
-    labels = {c.label for c in options}
-    if "投资建议" in dialogue and {"低风险的债券", "中风险的指数", "高风险的期货"} <= labels:
-        return next(c for c in options if c.label == "低风险的债券")
-    if "是不是很奇怪" in dialogue and {"确实奇怪", "不奇怪"} <= labels:
-        return next(c for c in options if c.label == "确实奇怪")
-    return None
 
 
 def choose_dialogue(fields: Fields) -> Choice | None:
     speakers = locate(fields, 380, 550, 565, 579)
     lines = locate(fields, 390, 580, 925, 635)
-    if not read_room(fields) or not speakers or not lines:
+    event = is_event_dialogue(fields)
+    if not event and not (read_room(fields) and lines and (speakers or find_text(fields, "随机事件"))):
         return None
     options = locate(fields, 840, 185, 1170, 525)
     if not options:
-        return Choice(speakers[0].label, (640, 595))
-    hazards = ("消耗", "失去", "支付", "花费", "扣除", "购买", "兑换", "交出", "献出", "牺牲", "精力", "放弃入住")
+        return Choice("继续对话", (640, 595))
+    hazards = ("精力", "晶体", "充值", "支付", "破幕", "放弃入住", "终止", "退出")
     unsafe_rows = [c.point[1] for c in options if any(h in c.label for h in hazards)]
-    if is_event_dialogue(fields) and not unsafe_rows:
-        if answer := choose_event_answer(lines, options):
-            return answer
-    preferred = ("拒绝开门", "离开", "免费", "直接获得", "继续前进", "继续")
+    available = sorted((c for c in options if all(abs(c.point[1] - y) >= 29 for y in unsafe_rows)),
+                       key=lambda c: (c.point[1], c.point[0]))
+    preferred = ("拒绝开门", "免费", "直接获得", "继续前进", "继续", "离开")
+    if event:
+        preferred = ("简单", "低风险", *preferred)
     for label in preferred:
-        for choice in options:
-            if choice.label.startswith(label) and all(abs(choice.point[1] - y) >= 29 for y in unsafe_rows):
+        for choice in available:
+            if choice.label.startswith(label):
                 return choice
-    raise RuntimeError("没有确认到可安全选择的旅馆事件选项。")
+    if available:
+        return available[0]
+    raise RuntimeError("旅馆事件只识别到资源消耗或退出选项。")

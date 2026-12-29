@@ -118,10 +118,9 @@ class RecognitionTest(unittest.TestCase):
         self.assertIsNone(Screen.find_start_button(self.screen, self.image))
 
     def test_keyboard_and_controller_prompts(self):
-        for text in ("CLICKTO START", "CLICK TO START", "APRESSTOSTART", "PRESS TO START"):
+        for text in ("CLICKTO START", "CLICK TO START", "APRESSTOSTART", "PRESS TO START", "OPRESSTO START"):
             with self.subTest(text=text):
-                title_reads = 2 if "PRESS" in text else 1
-                self.screen.read.side_effect = [[result(text)]] * title_reads + [[result("退出")]]
+                self.screen.read.side_effect = [[result(text)], [result("退出")]]
                 self.assertEqual(Screen.find_start_button(self.screen, self.image), (640, 506))
 
     def test_unrelated_or_uncertain_results_are_not_actionable(self):
@@ -148,7 +147,7 @@ class RecognitionTest(unittest.TestCase):
     def test_split_controller_start_requires_aligned_words_and_exit(self):
         first = OCRResult(Rect(488, 496, 184, 22), 0.97, "A PRESS TO")
         last = OCRResult(Rect(682, 497, 111, 18), 0.99, "START")
-        self.screen.read.side_effect = [[result("OPRESSTO START")], [last, first], [result("退出")]]
+        self.screen.read.side_effect = [[], [last, first], [result("退出")]]
         self.assertEqual(Screen.find_start_button(self.screen, self.image), (640, 506))
         self.screen.read.side_effect = [[], [first, last], []]
         self.assertIsNone(Screen.find_start_button(self.screen, self.image))

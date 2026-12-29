@@ -41,6 +41,7 @@
         "tasks/RunHotel.json",
         "tasks/CollectWarrantRewards.json",
         "tasks/CollectCityRoamingRewards.json",
+        "tasks/CollectMailRewards.json",
         "tasks/CloseGame.json",
         "tasks/preset/Core.json"
     ]

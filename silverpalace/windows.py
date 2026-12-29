@@ -104,6 +104,15 @@ class Window:
         if win32gui.IsIconic(self.handle):
             win32gui.ShowWindow(self.handle, win32con.SW_RESTORE)
 
+    def reactivate(self) -> bool:
+        self.check()
+        if win32gui.GetForegroundWindow() != self.handle:
+            return self.focus_game()
+        win32gui.ShowWindow(self.handle, win32con.SW_MINIMIZE)
+        self.check()
+        win32gui.ShowWindow(self.handle, win32con.SW_RESTORE)
+        return self.focus_game()
+
     def focus_game(self) -> bool:
         self.restore()
         foreground = win32gui.GetForegroundWindow()

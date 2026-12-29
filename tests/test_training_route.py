@@ -85,6 +85,30 @@ class TrainingRouteTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             is_training_list([*fields, field("补充精力", 615, 307)])
 
+    def test_travel_waits_for_the_sliding_map_panel_to_settle(self):
+        self.nav.screen.in_world.return_value = False
+        self.nav.screen.read.side_effect = [
+            [field("护卫的刚韧", 1002, 39), field("快速移动", 1094, 657)],
+            [field("护卫的刚韧", 993, 39), field("快速移动", 1084, 657)],
+            self.map,
+            [field("护卫的刚韧", 993, 39), field("快速移动", 1084, 657)],
+            [field("护卫的刚韧", 994, 39), field("快速移动", 1083, 657)],
+        ]
+        self.route.wait_for_destination("护卫的刚韧")
+        detect = self.nav.wait_for.call_args.args[0]
+        self.assertEqual([detect(Mock()) for _ in range(5)], [None, None, None, None, (1083, 657)])
+
+    def test_direct_preview_skips_map_and_world_interaction(self):
+        self.nav.screen.in_world.return_value = False
+        self.nav.screen.read.return_value = [
+            field("告别与焚毁", 106, 43), field("奖励预览：", 1001, 522), field("进入历练", 1112, 658),
+        ]
+        self.nav.wait_for.side_effect = lambda identify, *args, **kwargs: identify(Mock())
+        self.assertIsNone(self.route.wait_for_destination("资金筹集"))
+        self.route.open_stage("告别与焚毁")
+        self.nav.click_verified.assert_not_called()
+        self.nav.press_key.assert_not_called()
+
     def test_retry_travel_only_if_same_dungeon_and_button_are_still_visible(self):
         self.nav.screen.in_world.return_value = False
         self.nav.screen.read.return_value = self.map
@@ -132,6 +156,8 @@ class TrainingRouteTest(unittest.TestCase):
         self.assertFalse(self.route.at_entrance(Mock(), "实战锻炼"))
 
     def test_weekly_counter_must_be_remaining_claims(self):
+        self.assertEqual(read_weekly_remaining([field("本周可收取奖励次数：3/3", 99, 78)]), 3)
+        self.assertEqual(read_weekly_remaining([field("本周可收取奖励次数：0/3", 99, 78)]), 0)
         self.assertEqual(read_weekly_remaining([field("本周剩余收取奖励次数：0/3", 476, 361)]), 0)
         self.assertEqual(read_weekly_remaining([field("剩余领奖次数", 460, 360), field("2/3", 566, 361)]), 2)
         for word in ("本周累计领奖次数：3/3", "剩余高效作战次数：2/3", "0/3"):

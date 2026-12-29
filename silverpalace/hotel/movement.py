@@ -1,8 +1,9 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from ..navigation import GameNavigator
+from .doorway import DoorApproach
 from .rooms import BATTLES, Choice, Fields, find_door, locate, normalize_door, read_objective
 
 
@@ -10,21 +11,61 @@ def has_bonus(fields: Fields) -> bool:
     return any("消耗精" in item.label and "换取奖励" in item.label for item in locate(fields, 30, 212, 256, 249))
 
 
-def find_door_glow(image: np.ndarray) -> int | None:
-    region = image[308:624:2, 200:1080:2, :3].astype(np.int16)
-    blue, green, red = region.transpose(2, 0, 1)
-    gold = ((red > 203) & (green > 155) & (blue > 68) & (blue < 193)
-            & (red - green > 15) & (red - green < 69) & (green - blue > 25) & (green - blue < 101))
-    rows, columns = np.where(gold)
-    visible = (rows < 86) | (columns > 45)
-    x, y = columns[visible], rows[visible]
-    if len(x) < 210:
+def has_door_caption(white: np.ndarray, x: int, y: int) -> bool:
+    border = white[y - 7:y + 8, x - 7:x + 8].sum()
+    caption = white[y + 9:y + 23, x - 15:x + 16].sum()
+    surrounding = white[y - 10:y + 9, x - 16:x + 17].sum() - border
+    return 15 <= border <= 108 and 10 <= caption <= 118 and surrounding <= 14
+
+
+def find_battle_icon(white: np.ndarray, red: np.ndarray) -> Choice | None:
+    height, width = white.shape
+    density = red.reshape(height // 8, 8, width // 8, 8).sum(axis=(1, 3))
+    candidates = []
+    for row, column in zip(*np.where(density >= 20)):
+        x, y = int(column * 8 + 4), int(row * 8 + 4)
+        if not 24 <= x < width - 24 or not 20 <= y < height - 45:
+            continue
+        icon = np.s_[y - 14:y + 14, x - 14:x + 14]
+        if not 45 <= red[icon].sum() <= 290 or not 55 <= white[icon].sum() <= 360:
+            continue
+        caption = white[y + 15:y + 42, x - 20:x + 20].sum()
+        if 30 <= caption <= 300 and white[y - 20:y - 14, x - 20:x + 20].sum() < 10:
+            candidates.append((density[row, column], x, y))
+    if not candidates:
         return None
-    left, right = np.percentile(x, (5, 95))
-    top, bottom = np.percentile(y, (5, 95))
-    if not 22 <= right - left <= 155 or not 7 <= bottom - top <= 74 or right - left < bottom - top:
+    _, x, y = max(candidates)
+    return Choice("战斗", (256 + x, 32 + y + 24))
+
+
+def find_distant_door(image: np.ndarray, fields: Fields = ()) -> Choice | None:
+    area = image[32:400, 256:1248, :3].astype(np.int16)
+    blue, green, red = area.transpose(2, 0, 1)
+    white = area.min(axis=2) > 150
+    red_icon = (red - green >= 22) & (red - blue > 15) & (blue >= green - 12) & (red > 85)
+    if battle_icon := find_battle_icon(white, red_icon):
+        return battle_icon
+    blue_icon = (blue - red >= 22) & (blue - green >= 16) & (blue > 85)
+    hooks = [c.point for c in locate(fields, 210, 30, 1280, 400) if "钩索" in c.label]
+    height, width = white.shape
+    density = white.reshape(height // 8, 8, width // 8, 8).sum(axis=(1, 3))
+    candidates = []
+    for row, column in zip(*np.where(density >= 7)):
+        x, y = int(column * 8 + 4), int(row * 8 + 4)
+        if not 16 <= x < width - 16 or not 58 <= y < height - 23:
+            continue
+        if any(abs(x + 256 - hx) < 35 and 15 < y + 32 - hy < 65 for hx, hy in hooks):
+            continue
+        if not has_door_caption(white, x, y):
+            continue
+        icon = np.s_[y - 7:y + 8, x - 7:x + 8]
+        battle = red_icon[icon].sum() >= 10
+        if battle or blue_icon[icon].sum() >= 10:
+            candidates.append((battle, density[row, column], x, y))
+    if not candidates:
         return None
-    return int(200 + 2 * np.median(x))
+    battle, _, x, y = max(candidates)
+    return Choice("战斗" if battle else "远处门牌", (256 + x, 32 + y + 14))
 
 
 def find_target(fields: Fields, seek_bonus: bool) -> Choice | None:
@@ -48,10 +89,11 @@ class HotelMovement:
     navigator: GameNavigator
     turns: int = 0
     previous: Choice | None = None
-    aligning: bool = False
-    corrections: int = 0
-    relocations: int = 0
     estimated_offset: float | None = None
+    door: DoorApproach = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.door = DoorApproach(self.navigator)
 
     def walk(self, key: str, duration: float, settle: float = 0.95) -> None:
         self.navigator.hold_key(ord(key), duration)
@@ -71,61 +113,34 @@ class HotelMovement:
         elif previous and offset is not None and previous.point[1] > 160 and not seek_bonus:
             if abs(offset) > 100:
                 self.navigator.turn_camera(int(max(-3000, min(3000, offset * 11))))
-            self.walk("W", 0.95)
+            else:
+                self.navigator.wait(0.35)
         elif previous and previous.point[1] < 160 and not seek_bonus:
-            self.walk("W", 0.82, 1.6)
+            self.walk("W", 0.43 if previous.label == "退房离店" else 0.82, 1.6)
         elif self.turns < 23:
             self.navigator.turn_camera(-3300)
             self.turns += 1
         else:
             raise TimeoutError("环视后仍未找到旅馆目标，已停止移动。")
 
-    def pass_threshold(self, x: int) -> None:
-        self.previous = None
-        self.estimated_offset = None
-        self.corrections += 1
-        offset = x - 440
-        if self.corrections % 5 == 0:
-            self.walk("S", 0.72)
-            self.aligning = False
-        elif self.aligning or abs(offset) < 42:
-            self.walk("W", 0.85, 1.6)
-            self.aligning = False
-        else:
-            self.walk("D" if offset > 0 else "A", min(0.36, max(0.18, abs(offset) / 780)))
-            self.aligning = True
-
-    def reposition(self, fields: Fields) -> bool:
-        if self.relocations >= 2 or self.turns < 12:
-            return False
-        anchors = locate(fields, 340, 45, 940, 400)
-        if self.turns < 23 and not any(c.label.endswith("钩索") for c in anchors):
-            return False
-        self.walk("W", 1.35)
-        self.turns = 0
-        self.relocations += 1
-        return True
-
     def approach(self, fields: Fields, seek_bonus: bool, image: np.ndarray | None = None) -> None:
         target = find_target(fields, seek_bonus)
         objective = read_objective(fields)
+        if not seek_bonus and ("扇门" in objective or "房间" in objective):
+            icon_only = False
+            if image is not None and (not target or target.label == "战斗困难"):
+                icon = find_distant_door(image, fields)
+                if not target or icon and icon.label == "战斗":
+                    target = icon
+                    icon_only = icon is not None
+            landmarks = [c.point[0] for c in locate(fields, 210, 30, 1150, 370) if "钩索" in c.label]
+            self.door.advance(target, image, icon_only=icon_only, landmarks=landmarks)
+            return
         if not target:
-            if not seek_bonus and image is not None and ("扇门" in objective or "房间" in objective):
-                x = find_door_glow(image)
-                if x is not None:
-                    self.pass_threshold(x)
-                    return
-                if self.aligning:
-                    self.aligning = False
-                    self.walk("W", 0.85, 1.6)
-                    return
-                if self.reposition(fields):
-                    return
             self.search(seek_bonus, "事件" in objective)
             return
         self.previous = target
         self.estimated_offset = None
-        self.aligning = False
         self.turns = 0
         x, y = target.point
         near = seek_bonus or target.label != "退房离店" and ("交互" in objective or "事件" in objective)
@@ -140,10 +155,10 @@ class HotelMovement:
             turn = max(-2700, min(2700, offset * 10))
             self.estimated_offset = offset - turn * 0.075
             self.navigator.turn_camera(turn)
-        elif near:
+        elif near or y < 150:
             self.walk("W", 1.25 if y >= 265 else 0.43, 1.25)
         else:
-            self.walk("W", 1.35 if y >= 180 else 0.76 if y >= 150 else 1.5, 1.6 if y < 150 else 0.65)
+            self.walk("W", 1.35 if y >= 180 else 0.76, 0.65)
 
     def approach_event(self, x: int, y: int) -> None:
         offset = x - 560

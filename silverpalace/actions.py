@@ -12,7 +12,7 @@ from .coffee_workshop import CoffeeOptions
 from .core import GameSession
 from .hotel.options import HotelOptions
 from .installation import Installation, detect_installation
-from .navigation import RecoveredTaskFailure
+from .navigation import RecoveredTaskFailure, UnrecoveredTaskFailure
 from .training_options import TrainingOptions
 from .windows import find_running_installation
 
@@ -21,6 +21,7 @@ COLLECTION_ACTIONS: dict[str, Callable[[GameSession], None]] = {
     "CollectPropertyIncome": lambda session: session.collect_property_income(),
     "CollectWarrantRewards": lambda session: session.collect_warrant_rewards(),
     "CollectCityRoamingRewards": lambda session: session.collect_city_roaming_rewards(),
+    "CollectMailRewards": lambda session: session.collect_mail_rewards(),
 }
 
 
@@ -48,10 +49,14 @@ class GameAction(CustomAction):
         super().__init__()
         self.installation: Installation | None = None
         self.blocking_task: str | None = None
+        self.stop_pending = False
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         name = argv.custom_action_name
         try:
+            if self.stop_pending:
+                self.stop_pending = False
+                raise RuntimeError("上项失败后未能返回主世界，已停止后续任务。")
             if self.blocking_task and name not in ("StartGame", self.blocking_task):
                 raise RuntimeError("本轮任务已停止，已跳过后续任务。")
             with reserve_game():
@@ -60,6 +65,11 @@ class GameAction(CustomAction):
             return True
         except RecoveredTaskFailure as error:
             self.blocking_task = None
+            report_progress(str(error))
+            return False
+        except UnrecoveredTaskFailure as error:
+            self.blocking_task = name
+            self.stop_pending = True
             report_progress(str(error))
             return False
         except InterruptedError:

@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from time import monotonic
 from unicodedata import normalize
@@ -5,11 +6,14 @@ from unicodedata import normalize
 import numpy as np
 
 from ..combat import Combat
+from ..navigation import ClickTargetChanged
 from ..training_pages import read_near
+from ..vision import Screen
 from .encounter import HotelEncounter, is_card_notice
 from .movement import HotelMovement, has_bonus
+from .options import TIER_NUMERALS, WINGS
 from .rewards import HotelRewards
-from .rooms import Fields, find_interaction, is_defeat, is_event_dialogue, locate, read_objective, read_room
+from .rooms import Fields, find_interaction, find_progress_action, is_defeat, is_event_dialogue, locate, read_objective, read_room
 
 
 def is_checkout(fields: Fields) -> bool:
@@ -33,19 +37,42 @@ def can_move(fields: Fields) -> bool:
     words = "".join(c.text for c in fields if c.score >= 0.65)
     if has_room_objective(fields):
         return True
-    hud = "进度" in words or read_room(fields) is not None or "层级难度" in words
+    tier = "".join(c.label for c in sorted(locate(fields, 30, 152, 244, 182), key=lambda c: c.point))
+    hud = "进度" in words or read_room(fields) is not None or "层级难度" in tier
     running = any(c.label.startswith("奔跑") for c in locate(fields, 1120, 500, 1270, 695))
     return hud and (running or any(term in words for term in ("跳跃", "冲刺", "缓行", "恢复生命值")))
 
 
+def has_room_progress(fields: Fields) -> bool:
+    return bool(read_room(fields) and read_near(fields, "进度", 50, 87, 20))
+
+
+def read_battle_countdown(fields: Fields) -> int | None:
+    for item in locate(fields, 550, 65, 730, 150):
+        if match := re.search(r"(?<!\d)(\d{1,2})[:：]([0-5]\d)(?:[.,]\d+)?$", item.label):
+            return int(match[1]) * 60 + int(match[2])
+    return None
+
+
 def has_room_objective(fields: Fields) -> bool:
-    if not read_room(fields) or not read_near(fields, "进度", 50, 87, 20):
-        return False
     objective = read_objective(fields)
-    return any(term in objective for term in ("扇门", "下一房间", "开启战斗", "随机事件", "结算本局"))
+    return has_room_progress(fields) and any(
+        term in objective for term in ("扇门", "房间", "开启战斗", "随机事件", "结算本局")
+    )
+
+
+def read_room_hud(screen: Screen, image: np.ndarray, fields: Fields) -> Fields:
+    if has_room_objective(fields) or not (has_room_progress(fields) or can_move(fields)):
+        return fields
+    progress = [] if read_near(fields, "进度", 50, 87, 20) else screen.read(image, (28, 70, 49, 27), line=True)
+    counter = [] if read_room(fields) else screen.read(image, (26, 96, 54, 25), line=True)
+    objective = screen.read(image, (45, 194, 205, 19), line=True)
+    return [*fields, *progress, *counter, *objective]
 
 
 def matches_active_room(fields: Fields, wing: str, difficulty: str) -> bool:
+    if wing == "auto":
+        return any(matches_active_room(fields, name, difficulty) for name in WINGS)
     if is_event_dialogue(fields) or is_card_notice(fields) or is_defeat(fields) or is_checkout(fields):
         return True
     if not has_room_objective(fields):
@@ -55,7 +82,9 @@ def matches_active_room(fields: Fields, wing: str, difficulty: str) -> bool:
         if item.label.startswith(prefix):
             if not difficulty.isdecimal():
                 return True
-            expected = ("I", "II", "III", "IV", "V", "VI")[int(difficulty) - 1]
+            if item.label == prefix:
+                continue
+            expected = TIER_NUMERALS[int(difficulty) - 1]
             return normalize("NFKC", item.label[len(prefix):]) == expected
     return False
 
@@ -73,7 +102,8 @@ class HotelRun:
         self.current_room = 0
         self.claimed = False
         self.defeated = False
-        self.room_started = monotonic()
+        self.last_progress = monotonic()
+        self.battle_seconds: int | None = None
 
     def observe_room(self, fields: Fields) -> None:
         room = read_room(fields)
@@ -81,8 +111,17 @@ class HotelRun:
             self.current_room = room[0]
             self.claimed = False
             self.movement = HotelMovement(self.navigator)
-            self.room_started = monotonic()
+            self.last_progress = monotonic()
+            self.battle_seconds = None
             self.combat.report(f"希尔伯特旅馆第 {room[0]}/{room[1]} 间")
+
+    def observe_battle_progress(self, fields: Fields) -> None:
+        seconds = read_battle_countdown(fields)
+        if seconds is None or self.battle_seconds is not None and seconds >= self.battle_seconds:
+            return
+        if self.battle_seconds is not None:
+            self.last_progress = monotonic()
+        self.battle_seconds = seconds
 
     def interact(self, label: str) -> None:
         nav = self.navigator
@@ -102,6 +141,8 @@ class HotelRun:
             self.combat.report(f"已领取 {used} 份住宿激励，本次还可领取 {self.remaining} 份")
 
     def navigate(self, fields: Fields, image: np.ndarray | None = None) -> bool:
+        if image is not None:
+            fields = read_room_hud(self.navigator.screen, image, fields)
         if not can_move(fields):
             return False
         self.observe_room(fields)
@@ -116,7 +157,12 @@ class HotelRun:
         objective = read_objective(fields)
         if not seek_bonus and not any(word in objective for word in ("扇门", "房间", "交互", "随机事件", "结算本局")):
             return False
-        self.movement.approach(fields, seek_bonus, image)
+        try:
+            self.movement.approach(fields, seek_bonus, image)
+        except TimeoutError:
+            if self.movement.door.trace:
+                self.movement.door.save_failure(self.current_room)
+            raise
         return True
 
     def settle_defeat(self) -> None:
@@ -136,9 +182,20 @@ class HotelRun:
             nav.click_verified((753, 508), lambda f: is_partial_settlement(self.rewards.read(f)))
             nav.wait_for(lambda f: is_checkout(self.rewards.read(f)) or None, "未确认退房结果，不重复确认。", 15)
 
+    def advance_room(self, image: np.ndarray, fields: Fields, idle_seconds: float) -> bool:
+        try:
+            if self.encounter.act(image, fields):
+                self.observe_battle_progress(fields)
+                return True
+            if idle_seconds > 1 and not can_move(fields) and (action := find_progress_action(fields)):
+                return self.encounter.advance_prompt(action)
+        except ClickTargetChanged:
+            return False
+        return self.navigate(fields, image)
+
     def play(self) -> int:
         last_known = monotonic()
-        while monotonic() - self.room_started < 600:
+        while monotonic() - self.last_progress < 600:
             image = self.navigator.capture()
             fields = self.rewards.read(image)
             if not self.defeated and is_defeat(fields):
@@ -151,7 +208,7 @@ class HotelRun:
                 return self.remaining
             if self.defeated or is_partial_settlement(fields):
                 raise RuntimeError("未确认入住状态，停止结算。")
-            if self.encounter.act(image, fields) or self.navigate(fields, image):
+            if self.advance_room(image, fields, monotonic() - last_known):
                 last_known = monotonic()
             elif monotonic() - last_known > 35:
                 raise TimeoutError("旅馆画面未识别，请检查当前入住进度。")

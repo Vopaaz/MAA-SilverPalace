@@ -79,6 +79,14 @@ class TrainingRecognitionTest(unittest.TestCase):
         self.assertIsNone(read_target(goal_header()))
         self.assertIsNone(read_target(goal_header() + goal_row("告别与焚毁", cost=30)))
 
+    def test_overworld_materials_do_not_block_later_training_rows(self):
+        fields = goal_header() + [label("大世界击败【狼人】类敌人后获取", 497, 297), label("前往", 1016, 298)]
+        self.assertIs(read_target(fields), False)
+        for dungeon, cost in (("英雄的道路", 30), ("永恒与瞬息", 60)):
+            self.assertEqual(read_target(fields + goal_row(dungeon, 429, cost)), DungeonEntry(dungeon, (1015, 429)))
+        self.assertIsNone(read_target(fields + goal_row("英雄的道路", 429, 60)))
+        self.assertIsNone(read_target(fields + goal_row("未知副本", 429, 30)))
+
     def test_only_explicit_empty_goal_counts_as_complete(self):
         self.assertIs(read_target(goal_header() + [label("培养目标已达成", 630, 300)]), False)
         self.assertIsNone(read_target([label("培养目标已达成", 630, 300)]))
@@ -108,6 +116,26 @@ class TrainingPagesTest(unittest.TestCase):
         }
         self.screen.read.side_effect = lambda image, region, **kwargs: self.regions.get(region, [])
 
+    def test_settlement_closes_matching_preview_without_entering_again(self):
+        self.screen.in_world.return_value = False
+        self.regions[(10, 10, 250, 65)] = []
+        self.regions[(0, 0, 1280, 685)] = [
+            label("告别与焚毁", 100, 45), label("本周可收取奖励次数：2/3", 105, 80),
+            label("奖励预览：", 1000, 520), label("进入历练", 1112, 658),
+        ]
+        self.screen.press_escape.side_effect = lambda: setattr(self.screen.in_world, "return_value", True)
+        self.pages.return_after_settlement("告别与焚毁")
+        self.screen.press_escape.assert_called_once()
+        self.screen.click.assert_not_called()
+
+    def test_settlement_waits_for_world_without_dismissing_unknown_dialogs(self):
+        self.screen.in_world.side_effect = [False, True, True, True]
+        self.regions[(10, 10, 250, 65)] = []
+        self.regions[(0, 0, 1280, 685)] = [label("进入历练", 1112, 658), label("确认", 640, 658)]
+        self.pages.return_after_settlement("资金筹集")
+        self.screen.press_escape.assert_not_called()
+        self.screen.click.assert_not_called()
+
     def test_energy_requires_unique_confident_amount(self):
         for text, expected in (("0/240", 0), ("188/240+", 188), ("60 / 240", 60), ("3/3", None), ("88", None)):
             self.regions[(1000, 10, 145, 55)] = [label(text, 1078, 36)]
@@ -128,6 +156,16 @@ class TrainingPagesTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.regions[region] = [label(text, 1078, 36)]
                 self.assertIsNone(self.pages.read_energy(self.image))
+
+    def test_interrupted_lineup_returns_through_preview_without_starting(self):
+        lineup = [label("搭档", 90, 42), label("快速编队", 918, 659), label("开始战斗", 1143, 658)]
+        preview = [label("告别与焚毁", 108, 42), label("奖励预览：", 1000, 522), label("进入历练", 1112, 658)]
+        self.screen.in_world.return_value = False
+        self.screen.read.side_effect = [lineup, preview, preview, self.header, self.header]
+        self.pages.open()
+        self.assertEqual(self.screen.press_escape.call_count, 2)
+        self.screen.click.assert_not_called()
+        self.screen.open_to_do_list.assert_not_called()
 
     def test_already_open_tab_does_not_press_f2(self):
         self.pages.open()
