@@ -6,13 +6,13 @@ from dataclasses import dataclass
 from enum import Enum, auto
 from hashlib import sha256
 from pathlib import Path
-from time import monotonic
 from unicodedata import normalize
 
 import numpy as np
 import win32con
 from maa.define import OCRResult
 
+from .connection import ReconnectTimeout, monotonic
 from .navigation import GameNavigator
 from .reward_navigation import find_target as find_reward_target
 from .training_route import find_lineup_start
@@ -269,7 +269,7 @@ class Combat:
                 self.report("已临时启用简化模式")
             settings.leave()
             yield
-        except (InterruptedError, CaptureError):
+        except (InterruptedError, CaptureError, ReconnectTimeout):
             defer_restore = True
             if self.restore_path.exists():
                 self.report(f"任务已停止，已保留{original.value}恢复记录。")

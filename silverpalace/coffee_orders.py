@@ -1,10 +1,10 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from random import uniform
-from time import monotonic
 
 import numpy as np
 
+from .connection import monotonic
 from .navigation import GameNavigator
 from .vision import Point, find_text
 

@@ -6,6 +6,7 @@ from unittest.mock import DEFAULT, Mock, call, patch
 from maa.define import OCRResult, Rect
 
 from silverpalace import core
+from silverpalace.connection import ReconnectTimeout
 from silverpalace.installation import CLIENT, Installation
 
 
@@ -39,7 +40,7 @@ class GameSessionTest(unittest.TestCase):
         core.game_running.return_value = True
         core.find_window.side_effect = self.find_window
         screens = {self.game: self.screen, self.launcher: self.launcher_screen}
-        core.Screen.side_effect = lambda window, context: screens[window]
+        core.Screen.side_effect = lambda window, context, connection=None: screens[window]
 
     def find_window(self, install, launcher=False):
         if launcher:
@@ -311,10 +312,18 @@ class GameSessionTest(unittest.TestCase):
     def test_close_alone_sets_fullscreen_after_exit(self):
         self.game.request_close.side_effect = self.simulate_exit
         self.session.close(fullscreen=True)
-        core.Screen.assert_not_called()
+        self.screen.capture.assert_called_once_with()
+        self.game.resize_game.assert_not_called()
         core.start_launcher.assert_not_called()
         self.game.request_close.assert_called_once()
         core.set_fullscreen.assert_called_once_with(self.install.settings)
+
+    def test_close_does_not_exit_or_change_settings_during_reconnect_timeout(self):
+        self.screen.capture.side_effect = ReconnectTimeout()
+        with self.assertRaises(ReconnectTimeout):
+            self.session.close(fullscreen=True)
+        self.game.request_close.assert_not_called()
+        core.set_fullscreen.assert_not_called()
 
     def test_close_preserves_settings_when_fullscreen_is_disabled(self):
         self.game.request_close.side_effect = self.simulate_exit

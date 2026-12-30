@@ -3,16 +3,21 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from time import monotonic
 
 import numpy as np
 
+from ..connection import monotonic
 from ..navigation import GameNavigator
 from ..reward_navigation import CameraAim
 from .rooms import Choice
 
 
 SEARCH_TOP = 256
+DISTANT_ALIGNMENT = 60
+SIGN_VERTICAL_TOLERANCE = 60
+TRACK_RADIUS = 150
+SEARCH_SECONDS = 60
+FINAL_APPROACH_SECONDS = 10
 TRACE_PATH = Path(__file__).resolve().parents[2] / "runtime" / "debug" / "hotel-door-last.log"
 
 
@@ -48,7 +53,31 @@ class Threshold:
 
     @property
     def aligned(self) -> bool:
-        return abs(self.offset) <= max(32, self.width * 0.4, 100 * self.depth)
+        tolerance = max(DISTANT_ALIGNMENT * (1 - self.depth), self.width * 0.4, 100 * self.depth)
+        return abs(self.offset) <= tolerance
+
+    def matches_sign(self, marker: Choice) -> bool:
+        x, y = marker.point
+        return self.y - y > max(40, self.width) and abs(self.x - x) <= max(35, self.width // 2)
+
+    @property
+    def in_foreground(self) -> bool:
+        if self.width > self.height * 10:
+            return False
+        return self.y >= 475 or (self.aligned and self.depth >= 0.2 and self.width >= 120)
+
+    def follows(self, previous: "Threshold", *, advancing: bool = False) -> bool:
+        if self.width > 3 * previous.width:
+            return False
+        vertical_shift = self.y - previous.y
+        if abs(vertical_shift) <= max(40, previous.width // 2):
+            return True
+        if not advancing or not 0 < vertical_shift <= self.width:
+            return False
+        if self.width < previous.width or self.height < previous.height:
+            return False
+        lateral_shift = self.offset / self.width - previous.offset / previous.width
+        return abs(lateral_shift) <= 0.5
 
 
 def spans(active: np.ndarray, gap: int) -> Iterator[tuple[int, int]]:
@@ -110,29 +139,16 @@ def find_thresholds(image: np.ndarray) -> tuple[Threshold, ...]:
                  and band.width >= 60 * band.depth)
 
 
-def select_threshold(
-    thresholds: tuple[Threshold, ...], marker: Choice | None, expected_x: int | None
-) -> Threshold | None:
-    def priority(band: Threshold) -> tuple[bool, int, bool, int, int]:
-        drift = 0 if expected_x is None else abs(band.x - expected_x)
-        marked = marker is not None and abs(band.x - marker.point[0]) <= max(65, band.width // 2)
-        return band.near and band.aligned, -drift, marked, band.width, -abs(band.offset)
-
-    anchor = expected_x if expected_x is not None else marker.point[0] if marker else None
-    if anchor is not None:
-        thresholds = tuple(band for band in thresholds if (band.near and band.aligned)
-                           or abs(band.x - anchor) <= max(150, band.width))
-    return max(thresholds, key=priority, default=None)
-
-
 @dataclass
 class DoorApproach:
     navigator: GameNavigator
     aim: CameraAim = field(default_factory=CameraAim)
     previous: Threshold | None = None
     previous_marker: Choice | None = None
-    last_sign: Choice | None = None
+    pending_icon: Choice | None = None
+    camera_shift: float = 0
     expected_x: int | None = None
+    tracking_radius: int = TRACK_RADIUS
     last_action: str = ""
     stalled: int = 0
     blocked_attempts: int = 0
@@ -142,20 +158,25 @@ class DoorApproach:
     started: float | None = None
     trace: deque[str] = field(default_factory=lambda: deque(maxlen=72))
 
-    def advance(self, marker: Choice | None, image: np.ndarray | None, *, icon_only: bool = False,
+    def advance(self, marker: Choice | None, bands: tuple[Threshold, ...], *, icon_only: bool = False,
                 landmarks: Sequence[int] = ()) -> None:
+        now = monotonic()
         if self.started is None:
-            self.started = monotonic()
-        if monotonic() - self.started > 60:
-            raise TimeoutError("寻找旅馆出口超时，已停止移动。")
+            self.started = now
         predicted = self.expected_x
-        self.update_bearing(None if icon_only else marker)
-        bands = find_thresholds(image) if image is not None else ()
-        target = select_threshold(bands, marker, self.expected_x)
+        target = self.select_threshold(bands, marker)
+        elapsed = now - self.started
+        if elapsed > SEARCH_SECONDS and (elapsed > SEARCH_SECONDS + FINAL_APPROACH_SECONDS
+                                         or not self.is_closing_in(target)):
+            raise TimeoutError("寻找旅馆出口超时，已停止移动。")
+        if target is None and marker and not icon_only and self.tracks_same_sign(marker):
+            self.expected_x = marker.point[0]
         self.follow(marker, target, icon_only, landmarks)
         self.trace.append(
             f"{datetime.now():%H:%M:%S.%f} marker={marker} icon={icon_only} predicted={predicted} "
-            f"bands={len(bands)} selected={target} action={self.last_action} expected={self.expected_x} "
+            f"pending={self.pending_icon is not None} "
+            f"bands={tuple((b.x, b.y, b.width, b.height) for b in bands)} selected={target} "
+            f"action={self.last_action} expected={self.expected_x} "
             f"direction={self.aim.direction} stalled={self.stalled}"
         )
 
@@ -166,38 +187,90 @@ class DoorApproach:
         except OSError:
             return
 
+    def tracks_threshold(self, band: Threshold) -> bool:
+        return self.previous is not None and band.follows(self.previous, advancing=self.last_action == "W")
+
+    def is_closing_in(self, target: Threshold | None) -> bool:
+        if not target or not target.near or self.last_action not in ("W", "A", "D"):
+            return False
+        return (self.expected_x is not None and abs(target.x - self.expected_x) <= self.tracking_radius
+                and self.tracks_threshold(target) and not self.lacks_progress(target, None))
+
+    def select_threshold(self, bands: tuple[Threshold, ...], marker: Choice | None) -> Threshold | None:
+        ahead = [band for band in bands if band.in_foreground and band.aligned]
+        if ahead:
+            return min(ahead, key=lambda band: abs(band.offset))
+        paired = None
+        if marker:
+            paired = min((band for band in bands if band.matches_sign(marker)),
+                         key=lambda band: abs(band.x - marker.point[0]), default=None)
+            if paired and self.tracks_same_sign(marker) and (not self.previous or self.tracks_threshold(paired)):
+                return paired
+        expected = self.expected_x
+        if expected is not None:
+            bands = tuple(band for band in bands if abs(band.x - expected) <= max(self.tracking_radius, band.width))
+            if self.previous:
+                tracked = [band for band in bands if self.tracks_threshold(band)]
+                if tracked:
+                    return min(tracked, key=lambda band: abs(band.x - expected))
+        if paired in bands:
+            return paired
+        nearby = (band for band in bands if band.in_foreground)
+        return min(nearby, key=lambda band: abs(band.offset), default=None)
+
+    def confirms_icon_motion(self, pending: Choice, marker: Choice) -> bool:
+        if not self.camera_shift or self.last_action not in ("turn", "scan") or pending.label != marker.label:
+            return False
+        horizontal = pending.point[0] - marker.point[0]
+        vertical = abs(pending.point[1] - marker.point[1])
+        tolerance = abs(self.camera_shift) * 0.55
+        return vertical < SIGN_VERTICAL_TOLERANCE and abs(horizontal - self.camera_shift) <= tolerance
+
+    def settle_on_icon(self, pending: Choice, marker: Choice) -> None:
+        self.previous_marker = marker
+        self.predict_position(marker.point[0], pending.point[0] - marker.point[0])
+        self.aim.last_turn = 0
+        self.last_action = "observe"
+        self.navigator.wait(0.4)
+
     def follow(self, marker: Choice | None, target: Threshold | None, icon_only: bool,
                landmarks: Sequence[int]) -> None:
-        untracked = marker and marker.label == "远处门牌" and self.expected_x is None
-        if untracked and not self.confirm_exit(marker, target, icon_only):
+        pending = self.pending_icon
+        self.pending_icon = None
+        if marker and not self.matches_marker(marker, target):
             marker = None
-            target = None
-        if self.last_action in ("scan", "reposition") and not self.confirm_exit(marker, target, icon_only):
+        if icon_only and marker and not target and not self.tracks_same_sign(marker):
+            if pending and self.confirms_icon_motion(pending, marker):
+                self.settle_on_icon(pending, marker)
+                return
+            self.pending_icon = marker
+            offset = marker.point[0] - 640
+            if not self.last_action and abs(offset) > DISTANT_ALIGNMENT:
+                self.turn(offset)
+                return
+            marker = None
+        if self.last_action in ("scan", "reposition") and not marker:
             self.continue_sweep(landmarks)
             return
-        if marker and not self.matches_marker(marker):
-            marker = None
+        self.track_exit(marker, target)
+
+    def track_exit(self, marker: Choice | None, target: Threshold | None) -> None:
         if (target is None) != (self.previous is None):
             self.aim.last_turn = 0
         if target or marker:
             self.swept_width = 0
         self.stalled = self.stalled + 1 if self.lacks_progress(target, marker) else 0
-        self.previous_marker = marker if target is None else None
+        if marker or target or self.expected_x is None:
+            self.previous_marker = marker
         if self.stalled >= 2:
             self.back_away()
+        elif self.stalled and self.last_action == "turn":
+            self.last_action = "settle"
+            self.navigator.wait(0.4)
         elif target is None:
             self.search(marker)
         else:
             self.approach_threshold(target)
-
-    @staticmethod
-    def confirm_exit(marker: Choice | None, target: Threshold | None, icon_only: bool) -> bool:
-        if not marker or not icon_only:
-            return marker is not None
-        if target is None:
-            return False
-        x, y = marker.point
-        return abs(x - target.x) <= max(35, target.width // 2) and y < target.y - target.width
 
     def continue_sweep(self, landmarks: Sequence[int]) -> None:
         offset = min((x - 640 for x in landmarks), key=abs, default=None)
@@ -209,22 +282,28 @@ class DoorApproach:
         self.walk("A" if offset <= 0 else "D", 0.65)
         self.last_action = "reposition"
 
-    def matches_marker(self, marker: Choice) -> bool:
-        if self.expected_x is None or abs(marker.point[0] - self.expected_x) <= 150:
+    def matches_marker(self, marker: Choice, target: Threshold | None) -> bool:
+        if target:
+            return target.matches_sign(marker)
+        if self.expected_x is None or abs(marker.point[0] - self.expected_x) <= self.tracking_radius:
             return True
-        return bool(self.previous_marker and self.previous_marker.label in (marker.label, "远处门牌")
-                    and abs(marker.point[0] - 640) <= 60)
+        return bool(self.previous is None and self.previous_marker
+                    and self.previous_marker.label in (marker.label, "远处门牌")
+                    and abs(marker.point[0] - 640) <= DISTANT_ALIGNMENT)
 
-    def update_bearing(self, marker: Choice | None) -> None:
-        previous, self.last_sign = self.last_sign, marker
-        if not marker or not previous or previous.label != marker.label:
-            return
-        if self.previous and self.previous.near or abs(previous.point[1] - marker.point[1]) >= 60:
-            return
-        self.expected_x = marker.point[0]
+    def tracks_same_sign(self, marker: Choice) -> bool:
+        previous = self.previous_marker
+        if not previous or (self.previous and self.previous.near):
+            return False
+        labels = (previous.label, marker.label)
+        same_kind = previous.label == marker.label or ("远处门牌" in labels and "战斗" not in labels)
+        expected = self.expected_x if self.expected_x is not None else previous.point[0]
+        return (same_kind and abs(expected - marker.point[0]) <= self.tracking_radius + DISTANT_ALIGNMENT
+                and abs(previous.point[1] - marker.point[1]) < SIGN_VERTICAL_TOLERANCE)
 
     def walk(self, key: str, seconds: float) -> None:
         self.last_action = key
+        self.tracking_radius = TRACK_RADIUS
         self.aim.last_turn = 0
         if key in ("A", "D"):
             self.aim.direction = 1 if key == "A" else -1
@@ -249,12 +328,14 @@ class DoorApproach:
         self.walk(self.detour, 0.65)
 
     def lacks_progress(self, target: Threshold | None, marker: Choice | None) -> bool:
-        if self.last_action not in ("W", "A", "D", "turn"):
+        if self.last_action not in ("W", "A", "D", "turn", "settle"):
             return False
         old = self.previous
         if target and old:
             if self.last_action == "W":
                 return target.y <= old.y + 5 and target.width <= old.width * 1.12
+            if self.last_action in ("turn", "settle"):
+                return not target.aligned and abs(target.x - old.x) < min(12, abs(old.offset) * 0.1)
             return not target.aligned and abs(target.offset) >= abs(old.offset) - 12
         if target or not marker or not self.previous_marker:
             return False
@@ -276,10 +357,15 @@ class DoorApproach:
         else:
             self.turn(target.offset)
 
+    def predict_position(self, x: int, shift: int) -> None:
+        self.expected_x = (2 * x - shift) // 2
+        self.tracking_radius = TRACK_RADIUS + abs(shift) // 2
+
     def turn(self, offset: int) -> None:
         turn = self.aim.turn_for_offset(offset, 0)
+        self.camera_shift = turn * self.aim.pixels_per_unit
         if self.expected_x is not None:
-            self.expected_x -= round(turn * self.aim.pixels_per_unit)
+            self.predict_position(self.expected_x, round(self.camera_shift))
         self.last_action = "turn"
         self.navigator.turn_camera(turn)
 
@@ -287,19 +373,28 @@ class DoorApproach:
         if self.swept_width >= 4 * 1280:
             raise TimeoutError("环视后仍未看到旅馆门牌或门口黄光，已停止转向。")
         turn = self.aim.sweep()
-        self.swept_width += abs(turn) * self.aim.pixels_per_unit
+        self.camera_shift = turn * self.aim.pixels_per_unit
+        self.swept_width += abs(self.camera_shift)
         self.last_action = "scan"
         self.navigator.turn_camera(turn)
+
+    def recover_lost_target(self) -> None:
+        if self.last_action == "recheck_icon" and self.expected_x is not None:
+            offset = self.expected_x - 640
+            if abs(offset) > DISTANT_ALIGNMENT:
+                self.turn(offset)
+                return
+        if self.last_action not in ("wait", "recheck_icon"):
+            self.last_action = "recheck_icon" if self.last_action == "observe" else "wait"
+            self.navigator.wait(0.6)
+            return
+        self.back_away()
 
     def search(self, marker: Choice | None) -> None:
         if self.previous and marker and (not self.previous.near or self.previous.aligned):
             self.previous = None
         if self.previous or (self.expected_x is not None and not marker):
-            if self.last_action != "wait":
-                self.last_action = "wait"
-                self.navigator.wait(0.6)
-            else:
-                self.back_away()
+            self.recover_lost_target()
             return
         if self.last_action == "S" and (marker is None or self.blocked_attempts or marker.point[1] < 155):
             self.change_angle(marker.point[0] - 640 if marker else 0)
@@ -307,7 +402,7 @@ class DoorApproach:
             self.scan()
         elif marker is None:
             self.back_away()
-        elif abs(marker.point[0] - 640) > (60 if marker.point[1] >= 155 else 300):
+        elif abs(marker.point[0] - 640) > (DISTANT_ALIGNMENT if marker.point[1] >= 155 else 300):
             self.expected_x = marker.point[0]
             self.turn(marker.point[0] - 640)
         elif marker.point[1] < 155 and abs(marker.point[0] - 640) > 150:

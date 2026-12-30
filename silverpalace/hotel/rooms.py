@@ -1,11 +1,13 @@
 import re
 from dataclasses import dataclass
 from typing import Sequence
+from unicodedata import normalize
 
 from maa.define import OCRResult
 
 from ..training_pages import read_near
 from ..vision import Point, find_text, requires_reward_selection
+from .options import TIER_NUMERALS
 
 
 Fields = Sequence[OCRResult]
@@ -46,6 +48,17 @@ def check_notice(fields: Fields) -> None:
         raise RuntimeError("战斗失败，无法确认旅馆结算入口。")
 
 
+def read_tier_number(numeral: str) -> int | None:
+    text = numeral.upper()
+    for index, glyph in enumerate(text):
+        expanded = normalize("NFKC", glyph)
+        if len(expanded) > 1 and expanded in TIER_NUMERALS:
+            if expanded.startswith(text[:index]) and expanded.endswith(text[index + 1:]):
+                return TIER_NUMERALS.index(expanded) + 1
+    normalized = normalize("NFKC", text)
+    return TIER_NUMERALS.index(normalized) + 1 if normalized in TIER_NUMERALS else None
+
+
 def read_room(fields: Fields) -> tuple[int, int] | None:
     parts = sorted(locate(fields, 20, 98, 90, 126), key=lambda c: c.point)
     labels = [c.label for c in parts]
@@ -60,14 +73,25 @@ def read_objective(fields: Fields) -> str:
     return "".join(c.label for c in sorted(locate(fields, 30, 187, 255, 217), key=lambda c: c.point))
 
 
+def matches_door_name(label: str, name: str) -> bool:
+    if label == name:
+        return True
+    if len(name) < 4:
+        return False
+    if len(label) == len(name):
+        return sum(a != b for a, b in zip(label, name)) == 1
+    if len(label) == len(name) - 1:
+        return any(label == name[:i] + name[i + 1:] for i in range(len(name)))
+    return False
+
+
 def normalize_door(choice: Choice) -> Choice:
     label = re.sub(r"[·•.・-]", "", choice.label)
-    if label == "首领战":
-        return Choice("首领战斗", choice.point)
-    return Choice("战斗困难" if label in ("战斗困", "斗困难") else label, choice.point)
+    name = next((name for name in DOORS if matches_door_name(label, name)), label)
+    return Choice(name, choice.point)
 
 
-def find_door(fields: Fields) -> Choice | None:
+def find_door(fields: Fields, expected_x: int | None = None) -> Choice | None:
     vendor = any("生命值" in c.label for c in locate(fields, 10, 205, 1260, 440))
     candidates = tuple(map(normalize_door, locate(fields, 30, 8, 1250, 450)))
     doors = [c for c in candidates if c.label in DOORS and not (c.point[0] < 270 and c.point[1] < 185)
@@ -75,6 +99,8 @@ def find_door(fields: Fields) -> Choice | None:
     if not doors and not vendor:
         doors = [Choice("补给商店", c.point) for c in candidates if c.label.startswith("补给")
                  and c.point[0] > 270 and c.point[1] < 295]
+    if expected_x is not None:
+        return min(doors, key=lambda c: abs(c.point[0] - expected_x), default=None)
     return min(doors, key=lambda c: (DOORS.index(c.label), abs(c.point[0] - 640)), default=None)
 
 

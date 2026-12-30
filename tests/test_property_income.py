@@ -160,6 +160,20 @@ class PropertyIncomeTest(unittest.TestCase):
         self.screen.click.assert_not_called()
         self.screen.press_escape.assert_called_once()
 
+    def test_transient_title_misread_after_renewal_only_rechecks_the_exit(self):
+        overview = [[field("城市地产")], [field("04：59后可领取收益")]]
+        self.screen.read.side_effect = overview * 2 + [
+            [field("图城市地产", 0.83)],
+            [field("城市地产")], [field("04：52后可领取收益", 0.97)],
+            [],
+        ]
+        self.screen.in_world.return_value = True
+        self.task.collect()
+        self.assistance.collect_and_renew.assert_called_once_with()
+        self.screen.click.assert_not_called()
+        self.screen.press_escape.assert_called_once()
+        self.task.report.assert_any_call("已从城市地产返回主世界")
+
     def test_claim_result_must_be_confirmed_without_a_second_click(self):
         with patch.object(self.task, "read_income", return_value=IncomeState.READY):
             with self.assertRaises(TimeoutError):

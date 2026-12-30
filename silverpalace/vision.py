@@ -7,6 +7,7 @@ from maa.context import Context
 from maa.define import OCRResult
 from maa.pipeline import JBindTarget, JOCR
 
+from .connection import ConnectionMonitor
 from .windows import Window
 
 
@@ -88,9 +89,10 @@ def find_title_prompt(fields: list[OCRResult]) -> Point | None:
 
 
 class Screen:
-    def __init__(self, window: Window, context: Context):
+    def __init__(self, window: Window, context: Context, connection: ConnectionMonitor | None = None):
         self.window = window
         self.context = context
+        self.connection = connection
         window.restore()
         target = JBindTarget(win32=window.binding_selector(), bind_timeout=1500)
         result = context.run_action_direct("BindTarget", target)
@@ -104,12 +106,34 @@ class Screen:
         if self.controller.info.get("hwnd") != self.window.handle:
             raise RuntimeError("MaaFramework 连接的窗口与已校验的窗口不一致。")
 
+    @property
+    def reconnections(self) -> int:
+        return self.connection.recoveries if self.connection else 0
+
     def capture(self) -> np.ndarray:
+        image = self.capture_frame()
+        if self.connection and self.is_reconnecting(image):
+            return self.connection.wait_for_connection(self.capture_frame, self.is_reconnecting)
+        return image
+
+    def capture_frame(self) -> np.ndarray:
         self.check_target()
         capture = self.controller.post_screencap().wait()
         if not capture.succeeded:
             raise CaptureError("窗口截图失败，请保持游戏窗口可见。")
         return capture.get()
+
+    def is_reconnecting(self, image: np.ndarray) -> bool:
+        height, width = image.shape[:2]
+        if height != 720 or width < 140:
+            return False
+        left = width // 2 - 70
+        green = image[415:440, left:left + 140, 1]
+        if np.count_nonzero(green > 150) < 40 or np.count_nonzero(green < 110) < green.size // 3:
+            return False
+        fields = self.read(image, (left, 415, 140, 25), line=True)
+        return any(field.score >= 0.8 and re.fullmatch(r"(?:网?络)?重新连接中[.…。]*", "".join(field.text.split()))
+                   for field in fields)
 
     def read(self, image: np.ndarray, region: Region, *, line: bool = False) -> list[OCRResult]:
         options = JOCR(roi=region, only_rec=line)

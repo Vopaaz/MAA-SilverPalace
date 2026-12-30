@@ -1,24 +1,25 @@
 import re
 from dataclasses import dataclass
-from time import monotonic
-from unicodedata import normalize
 
 import numpy as np
 
 from ..combat import Combat
+from ..connection import monotonic
 from ..navigation import ClickTargetChanged
 from ..training_pages import read_near
 from ..vision import Screen
 from .encounter import HotelEncounter, is_card_notice
 from .movement import HotelMovement, has_bonus
-from .options import TIER_NUMERALS, WINGS
+from .options import WINGS
 from .rewards import HotelRewards
-from .rooms import Fields, find_interaction, find_progress_action, is_defeat, is_event_dialogue, locate, read_objective, read_room
+from .rooms import (
+    Fields, find_interaction, find_progress_action, is_defeat, is_event_dialogue,
+    locate, read_objective, read_room, read_tier_number,
+)
 
 
 def is_checkout(fields: Fields) -> bool:
     return bool((read_near(fields, "退房离店", 639, 37, 20) or read_near(fields, "住宿中止", 639, 37, 20))
-                and read_near(fields, "每周报酬", 312, 454, 20)
                 and read_near(fields, "退出", 528, 658, 20)
                 and read_near(fields, "重新挑战", 750, 657, 20))
 
@@ -70,9 +71,31 @@ def read_room_hud(screen: Screen, image: np.ndarray, fields: Fields) -> Fields:
     return [*fields, *progress, *counter, *objective]
 
 
-def matches_active_room(fields: Fields, wing: str, difficulty: str) -> bool:
+def tier_center_x(wing: str) -> int:
+    name_length = len(wing) if wing != "auto" else max(map(len, WINGS))
+    return 168 + (name_length - 4) * 14
+
+
+def count_tier_strokes(image: np.ndarray, wing: str) -> int | None:
+    center = tier_center_x(wing)
+    blue, green, red = image[165:177, center - 9:center + 10, :3].astype(np.int16).transpose(2, 0, 1)
+    gold = (green >= 120) & (red >= 130) & (green - blue >= 15) & (red - blue >= 21)
+    coverage = gold.sum(axis=0)
+    strokes = np.flatnonzero(coverage >= 9)
+    if not strokes.size or coverage[coverage < 9].sum() > 8:
+        return None
+    groups = np.split(strokes, np.flatnonzero(np.diff(strokes) > 1) + 1)
+    if len(groups) > 3 or any(len(group) > 3 for group in groups):
+        return None
+    centers = [group.mean() for group in groups]
+    if abs((centers[0] + centers[-1]) / 2 - 9) > 1.5:
+        return None
+    return len(groups) if all(3 <= right - left <= 6.5 for left, right in zip(centers, centers[1:])) else None
+
+
+def matches_active_room(fields: Fields, wing: str, difficulty: str, image: np.ndarray | None = None) -> bool:
     if wing == "auto":
-        return any(matches_active_room(fields, name, difficulty) for name in WINGS)
+        return any(matches_active_room(fields, name, difficulty, image) for name in WINGS)
     if is_event_dialogue(fields) or is_card_notice(fields) or is_defeat(fields) or is_checkout(fields):
         return True
     if not has_room_objective(fields):
@@ -82,10 +105,10 @@ def matches_active_room(fields: Fields, wing: str, difficulty: str) -> bool:
         if item.label.startswith(prefix):
             if not difficulty.isdecimal():
                 return True
-            if item.label == prefix:
-                continue
-            expected = TIER_NUMERALS[int(difficulty) - 1]
-            return normalize("NFKC", item.label[len(prefix):]) == expected
+            strokes = count_tier_strokes(image, wing) if image is not None else None
+            tier = strokes or read_tier_number(item.label[len(prefix):])
+            if tier is not None:
+                return tier == int(difficulty)
     return False
 
 

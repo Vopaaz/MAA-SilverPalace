@@ -1,9 +1,9 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from time import monotonic
 
 import numpy as np
 
+from .connection import monotonic
 from .navigation import GameNavigator
 from .training_options import DUNGEON_CATEGORIES
 from .training_route import has_entrance_label

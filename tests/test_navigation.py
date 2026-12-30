@@ -163,8 +163,10 @@ class NavigationTest(unittest.TestCase):
         self.screen.press_escape.assert_called_once()
 
     def test_changed_page_before_return_prevents_escape(self):
+        source = Mock(return_value=False)
         with self.assertRaises(RuntimeError):
-            self.navigator.return_to_world(lambda image: False)
+            self.navigator.return_to_world(source)
+        self.assertEqual(source.call_count, 2)
         self.screen.press_escape.assert_not_called()
 
     def test_recovery_from_world_confirms_without_sending_input(self):

@@ -6,13 +6,14 @@ import numpy as np
 from maa.define import OCRResult, Rect
 
 from silverpalace.combat import BattleState
+from silverpalace.hotel.checkout import CheckoutApproach, find_checkout_portal
 from silverpalace.hotel.encounter import HotelEncounter, can_confirm, is_card_notice, read_battle
 from silverpalace.hotel.lobby import HotelLobby, TierUnavailable, is_tier_page, matches_tier, read_progress, unlocked_tiers
-from silverpalace.hotel.doorway import find_thresholds
+from silverpalace.hotel.doorway import DoorApproach, Threshold, find_thresholds
 from silverpalace.hotel.movement import HotelMovement, find_distant_door, find_target, has_bonus
 from silverpalace.hotel.options import HotelOptions
 from silverpalace.hotel.rewards import HotelRewards, panel_score, pending_weekly, read_offer
-from silverpalace.hotel.rooms import check_notice, choose_card, choose_dialogue, find_door, find_progress_action, is_defeat, read_room
+from silverpalace.hotel.rooms import Choice, check_notice, choose_card, choose_dialogue, find_door, find_progress_action, is_defeat, read_room
 from silverpalace.hotel.run import HotelRun, can_move, is_checkout, is_partial_settlement, matches_active_room
 from silverpalace.hotel.task import Hotel
 from silverpalace.navigation import GameNavigator
@@ -22,6 +23,32 @@ from silverpalace.windows import TARGET_SIZE
 
 def word(text, x=640, y=350, score=0.99):
     return OCRResult(Rect(x - 12, y - 8, 24, 16), score, text)
+
+
+def distant_doorways(*centers):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    for center in centers:
+        image[372:376, center - 14:center + 14] = (110, 185, 230)
+    return image
+
+
+def checkout_portal(center, width=28, top=256):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    left = center - width // 2
+    portal = image[top:top + width * 2, left:left + width]
+    border = width // 4
+    portal[:, :border] = portal[:, -border:] = (165, 110, 102)
+    portal[:border] = portal[-border:] = (165, 110, 102)
+    portal[2:5, 4:-4] = portal[-5:-2, 4:-4] = (214, 155, 146)
+    return image
+
+
+def distant_icon(x, y=282, color=(101, 90, 140)):
+    image = np.zeros((720, 1280, 3), np.uint8)
+    image[y-18:y-10, x-4:x+4] = 195
+    image[y-16:y-12, x-2:x+2] = color
+    image[y-3:y+2, x-10:x+10:2] = 205
+    return image
 
 
 def options(**params):
@@ -86,6 +113,7 @@ class HotelOptionTest(unittest.TestCase):
 class HotelTaskTest(unittest.TestCase):
     def setUp(self):
         self.task = Hotel(Mock(), Mock())
+        self.task.navigator.capture.return_value = np.zeros((720, 1280, 3), np.uint8)
         self.task.lobby = self.lobby = Mock()
         self.task.combat = Mock()
         self.task.combat.simplified_mode.return_value = nullcontext()
@@ -240,6 +268,39 @@ class HotelTaskTest(unittest.TestCase):
         visit.assert_called_once_with(self.task.combat, 0)
 
     @patch("silverpalace.hotel.task.HotelRun")
+    def test_resume_last_room_when_full_frame_ocr_drops_a_stroke(self, visit):
+        nav = self.task.navigator
+        nav.screen.in_world.return_value = False
+        self.lobby.has_tab.return_value = False
+        tier = word("窃语与秘辛层级难度I", 110, 170)
+        self.lobby.read.return_value = [
+            word("进度", 50, 87), word("12/12", 51, 109), tier, word("交互后结算本局", 98, 203),
+        ]
+        frame = nav.capture.return_value
+        frame[165:177, 179:181] = frame[165:177, 184:186] = (140, 210, 225)
+        nav.wait_for.side_effect = lambda read, *_: self.assertTrue(read(frame))
+        visit.return_value.play.return_value = 0
+        self.task.run(options(wing="窃语与秘辛", difficulty="2", run_limit="1"))
+        visit.assert_called_once_with(self.task.combat, 0)
+        self.lobby.open.assert_not_called()
+        self.lobby.enter.assert_not_called()
+        self.task.combat.restore_pending.assert_called_once()
+
+    @patch("silverpalace.hotel.task.HotelRun")
+    def test_resume_reads_the_complete_tier_for_the_longest_wing(self, visit):
+        nav = self.task.navigator
+        nav.screen.in_world.return_value = False
+        self.lobby.has_tab.return_value = False
+        self.lobby.read.return_value = [
+            word("进度", 50, 87), word("12/12", 51, 109), word("交互后结算本局", 98, 203),
+        ]
+        nav.screen.read.return_value = [word("窃语与秘辛层级难度Ⅱ", 110, 170)]
+        nav.wait_for.side_effect = lambda read, *_: self.assertTrue(read(nav.capture()))
+        self.task.run(options(wing="auto", difficulty="2", run_limit="1"))
+        nav.screen.read.assert_called_once_with(nav.capture.return_value, (24, 154, 174, 28), line=True)
+        visit.assert_called_once_with(self.task.combat, 0)
+
+    @patch("silverpalace.hotel.task.HotelRun")
     def test_resumed_weekly_stay_never_opens_a_second_visit(self, visit):
         nav = self.task.navigator
         nav.screen.in_world.return_value = False
@@ -278,6 +339,30 @@ class HotelTaskTest(unittest.TestCase):
         self.lobby.enter.assert_called_once()
         self.lobby.collect_weekly.assert_called_with(1900)
         self.assertEqual(self.lobby.leave.call_count, 2)
+
+    def test_resume_checkout_without_weekly_merit_exits_once_and_finishes_the_requested_run(self):
+        summary = [word("退房离店", 639, 38), word("12/12", 662, 68),
+                   word("会员特权", 364, 455), word("积分兑换", 467, 455),
+                   word("退出", 528, 658), word("重新挑战", 750, 657)]
+        config = options(wing="窃语与秘辛", difficulty="highest", run_limit="1")
+        nav = self.task.navigator
+        self.task.combat.navigator = nav
+        nav.screen.in_world.return_value = False
+        self.lobby.has_tab.return_value = False
+        self.lobby.read.return_value = summary
+        nav.screen.read.return_value = summary
+        nav.wait_for.side_effect = lambda read, *_: self.assertTrue(read(nav.capture()))
+        nav.click_verified.side_effect = lambda _, verify: self.assertTrue(verify(nav.capture()))
+
+        self.task.run(config)
+
+        self.assertEqual([c.args[0] for c in nav.click_verified.call_args_list], [(528, 658)])
+        self.lobby.return_from_visit.assert_called_once_with(config)
+        self.lobby.collect_weekly.assert_called_once_with(3000)
+        self.lobby.leave.assert_called_once()
+        self.lobby.open.assert_not_called()
+        self.lobby.enter.assert_not_called()
+        self.task.combat.restore_pending.assert_called_once()
 
     def test_recognized_loss_clicks_only_settle_confirm_and_exit(self):
         loss = [word("战斗失败", 639, 159), word("终止并结算", 470, 657), word("重新挑战", 809, 657),
@@ -438,6 +523,44 @@ class HotelRecognitionTest(unittest.TestCase):
             self.assertTrue(matches_active_room([*fields[:2], fields[-1], word("辉煌岁月层级难度", 105, 170),
                                                  *retry], "辉煌岁月", "2"))
 
+    def test_resume_matches_only_one_difficulty_when_ocr_repeats_roman_strokes(self):
+        hud = [word("进度", 50, 87), word("3/12", 51, 109), word("选择一扇门进入下一房间", 128, 203)]
+        for numeral, expected in (("ⅡI", 2), ("III", 3), ("ⅢI", 3), ("IⅢ", 3), ("IⅣV", 4), ("VI", 6)):
+            with self.subTest(numeral=numeral):
+                fields = [*hud, word("辉煌岁月层级难度" + numeral, 104, 168)]
+                matched = [tier for tier in range(1, 7) if matches_active_room(fields, "辉煌岁月", str(tier))]
+                self.assertEqual(matched, [expected])
+        unreadable = word("辉煌岁月层级难度川", 104, 168)
+        self.assertFalse(matches_active_room([*hud, unreadable], "辉煌岁月", "3"))
+        self.assertTrue(matches_active_room([*hud, unreadable, word("辉煌岁月层级难度Ⅲ", 104, 168)], "辉煌岁月", "3"))
+
+    def test_resume_counts_gold_strokes_only_for_a_matching_wing_and_objective(self):
+        hud = [word("进度", 50, 87), word("12/12", 51, 109), word("交互后结算本局", 98, 203)]
+        for wing, columns in (("摩登时代", (168,)), ("窃语与秘辛", (179, 184)), ("辉煌岁月", (163, 168, 173))):
+            with self.subTest(wing=wing):
+                image = np.zeros((720, 1280, 3), np.uint8)
+                for x in columns:
+                    image[165:177, x:x + 2] = (140, 210, 225)
+                fields = [*hud, word(wing + "层级难度I", 110, 170)]
+                matches = [tier for tier in range(1, 7) if matches_active_room(fields, wing, str(tier), image)]
+                self.assertEqual(matches, [len(columns)])
+                self.assertTrue(matches_active_room(fields, "auto", str(len(columns)), image))
+                wrong_wing = "辉煌岁月" if wing == "摩登时代" else "摩登时代"
+                self.assertFalse(matches_active_room(fields, wrong_wing, str(len(columns)), image))
+                self.assertFalse(matches_active_room(fields[1:], wing, str(len(columns)), image))
+                self.assertFalse(matches_active_room([*hud[:2], fields[-1]], wing, str(len(columns)), image))
+
+    def test_resume_defers_to_text_for_numerals_with_diagonal_strokes(self):
+        image = np.zeros((720, 1280, 3), np.uint8)
+        for y in range(12):
+            image[165 + y, 168 + y // 3:170 + y // 3] = (140, 210, 225)
+            image[165 + y, 174 - y // 3:176 - y // 3] = (140, 210, 225)
+        image[165:177, 163:165] = (140, 210, 225)
+        fields = [word("进度", 50, 87), word("2/12", 51, 109), word("辉煌岁月层级难度Ⅳ", 105, 170),
+                  word("选择一扇门进入下一房间", 128, 203)]
+        self.assertTrue(matches_active_room(fields, "辉煌岁月", "4", image))
+        self.assertFalse(matches_active_room(fields, "辉煌岁月", "1", image))
+
     def test_door_label_anchors_glow_with_hidden_controls_and_reflective_furniture(self):
         fields = [word("进度", 50, 87), word("10/12", 55, 109), word("战斗", 553, 109)]
         image = np.zeros((720, 1280, 3), np.uint8)
@@ -482,6 +605,31 @@ class HotelRecognitionTest(unittest.TestCase):
         self.assertIsNone(find_target(fields, False))
         for point in ((506, 204), (740, 206), (1135, 178), (924, 196)):
             self.assertEqual(find_target(fields + [word("随机事件", *point)], False).point, point)
+
+    def test_door_names_tolerate_a_single_missing_or_misread_character_with_a_door_objective(self):
+        goal = word("选择一扇门进入下一房间", 128, 203)
+        for name in ("随机事件", "补给商店", "首领战斗", "战斗困难"):
+            for index in range(len(name)):
+                for replacement in ("", "字"):
+                    caption = name[:index] + replacement + name[index + 1:]
+                    with self.subTest(caption=caption):
+                        sign = word(caption, 720, 208)
+                        self.assertEqual(find_target([goal, sign], False), Choice(name, (720, 208)))
+                        self.assertIsNone(find_target([sign], False))
+        for unrelated in ("事件", "随机触发", "讯事件", "战斗失败", "领取奖励", "F钩索"):
+            self.assertIsNone(find_target([goal, word(unrelated, 720, 208)], False))
+
+    def test_partial_event_sign_keeps_the_same_heading_past_a_wall_light(self):
+        movement = HotelMovement(Mock())
+        goal = word("选择一扇门进入下一房间", 128, 203)
+        for x, label in ((881, "随机事件"), (719, "机事件"), (670, "机事件"), (694, "进机事件")):
+            image = distant_icon(x - 130, 162, (150, 92, 85))
+            movement.approach([goal, word(label, x, 208), word("F钩索", x + 140, 139)], False, image)
+            self.assertEqual(movement.door.previous_marker, Choice("随机事件", (x, 208)))
+        self.assertEqual(movement.navigator.turn_camera.call_count, 2)
+        self.assertTrue(all(c.args[0] > 0 for c in movement.navigator.turn_camera.call_args_list))
+        self.assertEqual(movement.navigator.hold_key.call_args_list, [call(ord("W"), 0.45)] * 2)
+        movement.navigator.press_key.assert_not_called()
 
     def test_investment_prefers_low_risk_even_if_some_labels_are_missing(self):
         scene = [word("3/12", 47, 103), word("进度", 45, 79), word("随机事件", 306, 259),
@@ -689,6 +837,42 @@ class HotelRecognitionTest(unittest.TestCase):
         self.assertTrue(matches_tier(corrected, options(wing=wing), 2))
         self.assertFalse(matches_tier(corrected, options(wing=wing), 3))
 
+    def test_full_weekly_score_allows_entry_when_ocr_duplicates_roman_strokes(self):
+        config = options(wing="窃语与秘辛", difficulty="2", run_limit="1")
+        fields = [*tier_page(config.wing), word("难度I", 109, 651), word("难度IⅡ", 300, 651, 0.74),
+                  word("难度ⅡI", 981, 100, 0.93), word("等级40", 1218, 132), word("首通奖励", 983, 197)]
+        nav = Mock()
+        nav.screen.read.return_value = fields
+        nav.wait_for.side_effect = lambda identify, *_: identify(None)
+        lobby = HotelLobby(nav, Mock())
+        self.assertEqual(unlocked_tiers(fields, config.wing), (1, 2))
+        self.assertEqual(lobby.select_tier(config, 3000), 2)
+        nav.click_verified.assert_not_called()
+        lobby.enter(config, 2)
+        nav.click_verified.assert_called_once()
+        point, verify = nav.click_verified.call_args.args
+        self.assertEqual(point, (1093, 657))
+        self.assertTrue(verify(None))
+        nav.screen.read.return_value = [*fields, word("等级50", 1218, 132)]
+        self.assertFalse(verify(None))
+
+    def test_overlapping_glyphs_must_agree_with_wing_level_and_visible_merit(self):
+        for wing, level, numeral, tier in (
+            ("辉煌岁月", 40, "IⅢI", 3), ("窃语与秘辛", 40, "ⅡI", 2),
+            ("摩登时代", 40, "IⅡ", 2), ("辉煌岁月", 50, "IⅣ", 4),
+        ):
+            with self.subTest(wing=wing, numeral=numeral):
+                config = options(wing=wing)
+                heading = [*tier_page(wing), word("难度" + numeral, 981, 100)]
+                fields = [*heading, word(f"等级{level}", 1218, 132)]
+                self.assertTrue(matches_tier(fields, config, tier))
+                self.assertFalse(matches_tier(fields, config, tier + 1))
+                self.assertFalse(matches_tier(heading, config, tier))
+                self.assertFalse(matches_tier([*fields, word("+500", 1218, 197)], config, tier))
+        for numeral in ("III", "Ⅲ", "IV", "ⅡV", "VⅡ", "Ⅱ?", ""):
+            fields = [*tier_page("窃语与秘辛"), word("等级40", 1218, 132), word("难度" + numeral, 981, 100)]
+            self.assertFalse(matches_tier(fields, options(wing="窃语与秘辛"), 2))
+
     def test_resume_uses_wing_level_and_merit_when_numerals_are_unreadable(self):
         for wing, tier in (("辉煌岁月", 3), ("摩登时代", 2), ("窃语与秘辛", 2)):
             with self.subTest(wing=wing):
@@ -848,6 +1032,26 @@ class HotelRecognitionTest(unittest.TestCase):
         self.assertLess(abs(find_distant_door(image).point[0] - 898), 8)
         self.assertGreater(movement.navigator.turn_camera.call_args.args[0], 0)
 
+    def test_blue_sign_requires_a_framed_symbol_and_a_caption_spanning_both_sides(self):
+        image = np.zeros((720, 1280, 3), np.uint8)
+        image[140:148, 576:584] = 195
+        image[142:146, 578:582] = (150, 92, 85)
+        image[158:164, 580:591] = 205
+        self.assertIsNone(find_distant_door(image))
+        image[140:148, 576:584] = (150, 92, 85)
+        image[140:144, 576:584] = 195
+        image[155:160, 571:589:2] = 205
+        self.assertIsNone(find_distant_door(image))
+        for x, y in ((722, 186), (441, 181), (640, 185)):
+            with self.subTest(center=(x, y)):
+                frame = image.copy()
+                frame[y - 9:y + 9, x - 9:x + 9] = 195
+                frame[y - 6:y + 6, x - 6:x + 6] = (150, 92, 85)
+                frame[y + 19:y + 28, x - 21:x + 21:2] = 205
+                icon = find_distant_door(frame)
+                self.assertLessEqual(abs(icon.point[0] - x), 5)
+                self.assertLessEqual(abs(icon.point[1] - (y + 24)), 5)
+
     def test_door_search_ignores_white_reward_icons_and_unlabelled_lights(self):
         nav = Mock()
         movement = HotelMovement(nav)
@@ -937,6 +1141,72 @@ class HotelRecognitionTest(unittest.TestCase):
         self.assertEqual(movement.door.previous.x, 770)
         self.assertGreater(nav.turn_camera.call_args.args[0], 0)
 
+    def test_tracking_keeps_the_chosen_door_when_battle_sign_reappears(self):
+        goal = word("选择一扇门进入下一房间", 112, 203)
+        for signs_visible in (True, False):
+            with self.subTest(signs_visible=signs_visible):
+                nav = Mock()
+                movement = HotelMovement(nav)
+                movement.approach([goal, word("随机事件", 709, 299)], False, distant_doorways(710))
+                for battle, event in ((379, 690), (343, 660)):
+                    fields = [goal, word("战斗", battle, 294)]
+                    if signs_visible:
+                        fields.append(word("随机事件", event, 299))
+                    movement.approach(fields, False, distant_doorways(battle, event))
+                    self.assertAlmostEqual(movement.door.previous.x, event, delta=1)
+                self.assertTrue(all(action.args[0] > 0 for action in nav.turn_camera.call_args_list))
+                nav.hold_key.assert_called_once_with(ord("W"), 0.48)
+
+    def test_first_choice_prefers_battle_but_sign_tracking_uses_position(self):
+        signs = [word("战斗", 343, 293), word("随机事件", 660, 299)]
+        self.assertEqual(find_door(signs).label, "战斗")
+        self.assertEqual(find_door(signs, 645).label, "随机事件")
+        identical = [word("战斗", 632, 289), word("战斗", 910, 293)]
+        self.assertEqual(find_door(identical, 894).point, (910, 293))
+
+    def test_delayed_camera_frame_keeps_original_threshold_when_its_sign_flickers(self):
+        goal = word("选择一扇门进入下一房间", 112, 203)
+        for direction in (1, -1):
+            with self.subTest(direction=direction):
+                nav = Mock()
+                movement = HotelMovement(nav)
+                original = 640 - direction * 269
+                other = 640 + direction * 43
+                image = distant_doorways(original, other)
+                event = word("随机事件", other, 299)
+                movement.approach([goal, word("战斗", original, 295), event], False, image)
+                movement.approach([goal, event], False, image)
+                self.assertAlmostEqual(movement.door.previous.x, original, delta=1)
+                nav.turn_camera.assert_called_once()
+                self.assertLess(nav.turn_camera.call_args.args[0] * direction, 0)
+                nav.hold_key.assert_not_called()
+                movement.approach([goal, word("战斗", 630, 299)], False, distant_doorways(630))
+                nav.hold_key.assert_called_once_with(ord("W"), 0.48)
+
+    def test_sign_only_tracking_does_not_jump_to_the_other_door(self):
+        goal = word("选择一扇门进入下一房间", 112, 203)
+        for other in ("战斗", "随机事件"):
+            with self.subTest(other=other):
+                nav = Mock()
+                movement = HotelMovement(nav)
+                movement.approach([goal, word("随机事件", 609, 300)], False)
+                movement.approach([goal, word(other, 258, 288)], False)
+                movement.approach([goal, word(other, 217, 281), word("随机事件", 601, 285)], False)
+                nav.turn_camera.assert_not_called()
+                self.assertEqual([c.args[0] for c in nav.hold_key.call_args_list], [ord("W")] * 2)
+
+    def test_unmatched_sign_cannot_become_a_reference_during_dropout(self):
+        nav = Mock()
+        movement = HotelMovement(nav)
+        goal = word("选择一扇门进入下一房间", 112, 203)
+        movement.approach([goal, word("随机事件", 640, 300)], False, distant_doorways(640))
+        movement.approach([goal, word("战斗", 343, 291)], False, distant_doorways(343, 624))
+        movement.approach([goal, word("战斗", 315, 286)], False, distant_doorways(315))
+        self.assertEqual(movement.door.last_action, "wait")
+        movement.approach([goal, word("随机事件", 620, 275)], False, distant_doorways(620))
+        nav.turn_camera.assert_not_called()
+        self.assertEqual([c.args[0] for c in nav.hold_key.call_args_list], [ord("W")] * 3)
+
     def test_tracked_sign_corrects_camera_drift_even_outside_predicted_position(self):
         goal = word("选择一扇门进入下一房间", 112, 203)
         for label, direction in (("补给商店", -1), ("随机事件", 1), ("战斗", -1)):
@@ -959,6 +1229,50 @@ class HotelRecognitionTest(unittest.TestCase):
             movement.approach(fields, False, image)
         self.assertEqual([c.args[0] for c in nav.hold_key.call_args_list], [ord("W")] * 6)
         nav.turn_camera.assert_not_called()
+
+    def test_forward_step_keeps_expanding_sill_after_sign_disappears(self):
+        for start, close, correction in (
+            (Threshold(596, 704, 395, 18), Threshold(576, 738, 460, 32), "D"),
+            (Threshold(598, 704, 393, 18), Threshold(576, 736, 458, 36), "D"),
+            (Threshold(506, 614, 395, 18), Threshold(396, 558, 472, 32), "A"),
+        ):
+            with self.subTest(start=start, correction=correction):
+                door = DoorApproach(Mock())
+                door.advance(Choice("补给商店", (start.x, 80)), (start,))
+                self.assertEqual(door.last_action, "W")
+                door.advance(Choice("战斗", (364, 196)), (close,), icon_only=True)
+                self.assertEqual(door.previous, close)
+                self.assertEqual(door.last_action, correction)
+                door.advance(None, (Threshold(480, 640, 460, 32),))
+                self.assertEqual(door.last_action, "W")
+                door.navigator.turn_camera.assert_not_called()
+
+    def test_vertical_jump_rejects_disjoint_shrinking_and_unrelated_glow(self):
+        door = DoorApproach(Mock())
+        door.advance(Choice("随机事件", (650, 80)), (Threshold(596, 704, 395, 18),))
+        for other in (Threshold(702, 862, 460, 32), Threshold(610, 690, 460, 24),
+                      Threshold(576, 738, 330, 32), Threshold(576, 738, 460, 6)):
+            self.assertIsNone(door.select_threshold((other,), None))
+        door.last_action = "turn"
+        self.assertIsNone(door.select_threshold((Threshold(576, 738, 460, 32),), None))
+
+    @patch("silverpalace.hotel.doorway.monotonic")
+    def test_timeout_allows_a_final_step_only_while_closing_on_the_same_door(self, clock):
+        door = DoorApproach(Mock(), started=0)
+        clock.return_value = 59
+        door.advance(Choice("补给商店", (533, 81)), (Threshold(516, 614, 411, 22),))
+        clock.return_value = 60.3
+        opening = Threshold(492, 598, 493, 38)
+        door.advance(Choice("战斗", (732, 236)), (opening,), icon_only=True)
+        self.assertEqual(door.last_action, "W")
+        door.navigator.hold_key.assert_called_with(ord("W"), 0.75)
+        clock.return_value = 62
+        with self.assertRaisesRegex(TimeoutError, "出口"):
+            door.advance(None, (opening,))
+        clock.return_value = 71
+        with self.assertRaisesRegex(TimeoutError, "出口"):
+            door.advance(None, (Threshold(422, 612, 540, 42),))
+        self.assertEqual(door.navigator.hold_key.call_count, 2)
 
     def test_no_progress_triggers_retreat_then_rechecks_the_opening(self):
         for x in (364, 440, 600):
@@ -1025,6 +1339,96 @@ class HotelRecognitionTest(unittest.TestCase):
         movement.approach([word("选择一扇门进入下一房间", 112, 203), word("战斗", 1170, 137)], False)
         self.assertGreater(nav.turn_camera.call_args.args[0], 0)
         nav.hold_key.assert_not_called()
+
+    def test_unmarked_reflections_do_not_interrupt_the_search_for_a_door(self):
+        goal = word("选择一扇门进入下一房间", 112, 203)
+        for color in ((110, 185, 230), (196, 132, 122)):
+            with self.subTest(color=color):
+                nav = Mock()
+                movement = HotelMovement(nav)
+                movement.approach([goal], False)
+                for left, right, top, bottom in ((74, 172, 412, 424), (956, 1034, 390, 400), (380, 876, 568, 588)):
+                    image = np.zeros((720, 1280, 3), np.uint8)
+                    image[top:bottom, left:right] = color
+                    self.assertTrue(find_thresholds(image))
+                    movement.approach([goal], False, image)
+                    self.assertIsNone(movement.door.previous)
+                self.assertEqual(movement.door.last_action, "scan")
+                self.assertNotIn(ord("W"), [step.args[0] for step in nav.hold_key.call_args_list])
+                image[386:394, 596:644] = color
+                movement.approach([goal, word("补给商店", 620, 240)], False, image)
+                self.assertEqual(movement.door.previous.x, 620)
+                nav.hold_key.assert_called_with(ord("W"), 0.48)
+
+    def test_lamps_beside_a_sign_cannot_replace_the_sill_when_the_caption_disappears(self):
+        goal = word("选择一扇门进入下一房间", 112, 203)
+        for shift in (-160, 0, 80, 240):
+            with self.subTest(shift=shift):
+                movement = HotelMovement(Mock())
+                image = np.zeros((720, 1280, 3), np.uint8)
+                for left, right in ((356, 380), (480, 496), (574, 606)):
+                    image[266:276, left+shift:right+shift] = (110, 185, 230)
+                image[390:400, 956:1034] = (110, 185, 230)
+                image[386:394, 522+shift:564+shift] = (110, 185, 230)
+                movement.approach([goal, word("补给商店", 538+shift, 239)], False, image)
+                self.assertEqual(movement.door.previous.x, 543+shift)
+                image[386:394] = 0
+                movement.approach([goal], False, image)
+                self.assertEqual(movement.door.last_action, "wait")
+
+    def test_consistent_door_and_caption_outweigh_a_reflection_closer_to_the_predicted_turn(self):
+        goal = word("选择一扇门进入下一房间", 112, 203)
+        for direction in (1, -1):
+            with self.subTest(direction=direction):
+                movement = HotelMovement(Mock())
+                for offset in (403, 247, -65):
+                    x = 640 + direction * offset
+                    table = x + direction * 452
+                    image = np.zeros((720, 1280, 3), np.uint8)
+                    image[386:394, x-21:x+21] = (110, 185, 230)
+                    if 40 < table < 1240:
+                        image[390:400, table-39:table+39] = (110, 185, 230)
+                    movement.approach([goal, word("补给商店", x, 239)], False, image)
+                    self.assertAlmostEqual(movement.door.previous.x, x, delta=1)
+
+    def test_small_aim_corrections_near_alignment_count_as_progress(self):
+        goal = word("选择一扇门进入下一房间", 112, 203)
+        movement = HotelMovement(Mock())
+        for x in (530, 540, 550, 560, 570):
+            movement.approach([goal, word("补给商店", x, 239)], False, distant_doorways(x))
+        movement.navigator.hold_key.assert_called_once_with(ord("W"), 0.48)
+
+    def test_paired_icon_outranks_a_false_battle_icon_and_survives_its_reappearance(self):
+        fields = [word("选择一扇门进入下一房间", 112, 203)]
+        movement = HotelMovement(Mock())
+        image = np.zeros((720, 1280, 3), np.uint8)
+        image[328:345, 458:476] = 195
+        image[330:340, 462:472] = (101, 90, 140)
+        image[356:364, 455:479:2] = 205
+        self.assertEqual(find_distant_door(image).label, "战斗")
+        image[208:216, 612:620] = 195
+        image[210:214, 614:618] = (150, 92, 85)
+        image[223:228, 605:623:2] = 205
+        image[386:394, 596:644] = (110, 185, 230)
+        self.assertEqual(find_distant_door(image).label, "远处门牌")
+        movement.approach(fields, False, image)
+        image[200:240] = 0
+        image[386:394] = 0
+        movement.approach(fields, False, image)
+        movement.navigator.hold_key.assert_called_once_with(ord("W"), 0.48)
+        movement.navigator.turn_camera.assert_not_called()
+        self.assertEqual(movement.door.last_action, "wait")
+
+    def test_centered_icon_without_caption_text_or_sill_does_not_start_a_blind_walk(self):
+        image = np.zeros((720, 1280, 3), np.uint8)
+        image[208:216, 632:640] = 195
+        image[210:214, 634:638] = (101, 90, 140)
+        image[223:228, 626:642:2] = 205
+        self.assertEqual(find_distant_door(image).label, "战斗")
+        movement = HotelMovement(Mock())
+        movement.approach([word("选择一扇门进入下一房间", 112, 203)], False, image)
+        self.assertIsNone(movement.door.expected_x)
+        self.assertNotEqual(movement.door.last_action, "W")
 
     def test_door_glow_remains_visible_above_reflective_tiles(self):
         image = np.full((720, 1280, 3), 55, np.uint8)
@@ -1113,6 +1517,79 @@ class HotelRecognitionTest(unittest.TestCase):
         movement.approach(fields, False, image)
         nav.hold_key.assert_called_once_with(ord("W"), 0.48)
 
+    def test_sweep_follows_a_distant_icon_moving_with_the_camera_before_the_sill_is_visible(self):
+        fields = [word("选择一扇门进入下一房间", 112, 203), word("（可选）消耗精力换取奖励", 140, 223)]
+        for direction, start, second, center in ((1, 1076, 780, 692), (-1, 300, 532, 604)):
+            for color in ((101, 90, 140), (150, 92, 85)):
+                with self.subTest(direction=direction, color=color):
+                    nav = Mock()
+                    movement = HotelMovement(nav)
+                    movement.door.aim.direction = direction
+                    movement.door.scan()
+                    movement.approach(fields, False, distant_icon(start, 266, color))
+                    self.assertEqual(movement.door.last_action, "scan")
+                    movement.approach(fields, False, distant_icon(second, 282, color))
+                    self.assertEqual(movement.door.last_action, "observe")
+                    movement.approach(fields, False, distant_icon(second, 282, color))
+                    self.assertEqual(movement.door.last_action, "turn")
+                    self.assertTrue(0 < nav.turn_camera.call_args.args[0] * direction < 2400)
+                    nav.hold_key.assert_not_called()
+                    movement.approach(fields, False, distant_icon(center, 282, color))
+                    nav.hold_key.assert_called_once_with(ord("W"), 0.45)
+                    movement.approach(fields, False)
+                    self.assertEqual(movement.door.last_action, "wait")
+                    movement.approach(fields, False, distant_icon(628, 274, color))
+                    self.assertEqual(movement.door.last_action, "W")
+                    movement.approach(fields, False, distant_doorways(620) + distant_icon(620, 258, color))
+                    self.assertEqual(movement.door.previous.x, 620)
+                    nav.press_key.assert_not_called()
+
+    def test_sweep_can_recover_an_icon_that_moved_past_the_edge_without_moving_blindly(self):
+        fields = [word("选择一扇门进入下一房间", 112, 203)]
+        for recovered in (True, False):
+            with self.subTest(recovered=recovered):
+                nav = Mock()
+                movement = HotelMovement(nav)
+                movement.door.scan()
+                movement.approach(fields, False, distant_icon(924))
+                movement.approach(fields, False, distant_icon(588))
+                nav.turn_camera.reset_mock()
+                for _ in range(3):
+                    movement.approach(fields, False)
+                nav.hold_key.assert_not_called()
+                nav.turn_camera.assert_called_once()
+                self.assertLess(nav.turn_camera.call_args.args[0], 0)
+                if recovered:
+                    movement.approach(fields, False, distant_icon(428))
+                    self.assertEqual(movement.door.last_action, "turn")
+                    movement.approach(fields, False, distant_icon(604))
+                    nav.hold_key.assert_called_once_with(ord("W"), 0.45)
+                else:
+                    movement.approach(fields, False)
+                    nav.turn_camera.assert_called_once()
+                    nav.hold_key.assert_called_once_with(ord("S"), 0.8)
+
+    def test_sweep_rejects_stationary_unrelated_and_interrupted_icon_pairs(self):
+        fields = [word("选择一扇门进入下一房间", 112, 203)]
+        for start, end in ((636, distant_icon(636)), (380, distant_icon(636)),
+                           (924, distant_icon(636, 362)), (924, distant_icon(636, 282, (150, 92, 85))),
+                           (700, distant_icon(636)), (1164, distant_icon(636))):
+            with self.subTest(start=start, end=find_distant_door(end)):
+                movement = HotelMovement(Mock())
+                movement.door.scan()
+                movement.approach(fields, False, distant_icon(start))
+                movement.approach(fields, False, end)
+                self.assertEqual(movement.door.last_action, "scan")
+                self.assertIsNone(movement.door.expected_x)
+                movement.navigator.hold_key.assert_not_called()
+        movement = HotelMovement(Mock())
+        movement.door.scan()
+        movement.approach(fields, False, distant_icon(924))
+        movement.approach(fields, False)
+        movement.approach(fields, False, distant_icon(636))
+        self.assertEqual(movement.door.last_action, "scan")
+        movement.navigator.hold_key.assert_not_called()
+
     def test_failed_sweep_repositions_once_without_interacting_with_landmark(self):
         nav = Mock()
         movement = HotelMovement(nav)
@@ -1183,6 +1660,83 @@ class HotelRecognitionTest(unittest.TestCase):
         frame[310:444, 566:616] = (20, 175, 125)
         self.assertEqual(pending_weekly(frame, 1900), ())
 
+    def test_checkout_approaches_distant_portal_then_hands_off_to_text_and_rechecks_exit(self):
+        goal = [word("进度", 50, 87), word("12/12", 51, 109), word("交互后结算本局", 98, 203),
+                word("（可选）消耗精力换取奖励", 127, 223)]
+        for side in (1, -1):
+            with self.subTest(side=side):
+                room = HotelRun(Mock(), 0)
+                room.rewards.claim = Mock()
+                nav = room.navigator
+                frame = checkout_portal(640 + side * 318)
+                frame[281:320, 640 + side * 318 - 14:640 + side * 318 + 2] = 0
+                self.assertTrue(room.navigate(goal, frame))
+                self.assertGreater(nav.turn_camera.call_args.args[0] * side, 0)
+                nav.hold_key.assert_not_called()
+                room.navigate(goal, checkout_portal(640))
+                nav.hold_key.assert_called_once_with(ord("W"), 0.75)
+                room.navigate(goal, checkout_portal(640, 44))
+                nav.hold_key.assert_called_with(ord("W"), 0.45)
+                room.navigate([*goal, word("退房离店", 510, 80)], frame)
+                nav.hold_key.assert_called_with(ord("W"), 0.43)
+                room.navigate([*goal, word("领取奖励", 731, 374)], frame)
+                nav.press_key.assert_not_called()
+                exit_prompt = [*goal, word("退房离店", 731, 374)]
+                nav.screen.read.return_value = exit_prompt
+                room.navigate(exit_prompt, frame)
+                nav.press_key.assert_called_once_with(ord("F"), "F")
+                room.rewards.claim.assert_not_called()
+
+    def test_checkout_follows_an_arch_when_only_one_post_extends_below_the_occlusion(self):
+        for center, post in ((450, 436), (830, 836)):
+            with self.subTest(center=center):
+                image = checkout_portal(center)
+                image[284:] = 0
+                self.assertIsNone(find_checkout_portal(image))
+                image[288:298, post:post + 8] = (165, 110, 102)
+                portal = find_checkout_portal(image)
+                self.assertEqual(portal.x, center)
+                self.assertEqual(portal.height, 56)
+                image[274:284, center - 14:center - 7] = (214, 155, 146)
+                self.assertIsNone(find_checkout_portal(image))
+
+    def test_checkout_treats_a_detached_glowing_post_as_part_of_the_same_portal(self):
+        frame = checkout_portal(640, 56) + checkout_portal(620, 16, 380)
+        self.assertIsNotNone(find_checkout_portal(checkout_portal(620, 16, 380)))
+        self.assertEqual(find_checkout_portal(frame).x, 640)
+
+    def test_checkout_does_not_follow_lamps_reflections_or_ambiguous_portals(self):
+        lights = np.zeros((720, 1280, 3), np.uint8)
+        lights[200:260, 456:486] = (214, 155, 146)
+        lights[360:368, 480:610] = (180, 126, 109)
+        self.assertIsNone(find_checkout_portal(lights))
+        self.assertIsNone(find_checkout_portal(checkout_portal(430) + checkout_portal(870)))
+        movement = HotelMovement(Mock())
+        goal = [word("交互后结算本局", 98, 203)]
+        movement.approach(goal, False, checkout_portal(640))
+        movement.approach(goal, False, lights)
+        movement.navigator.hold_key.assert_not_called()
+        movement.navigator.turn_camera.assert_not_called()
+
+    def test_checkout_portal_never_overrides_event_or_budgeted_bonus(self):
+        movement = HotelMovement(Mock())
+        frame = checkout_portal(960)
+        movement.approach([word("与目标交互后进行随机事件", 133, 203)], False, frame)
+        movement.navigator.turn_camera.assert_called_once_with(-3300)
+        movement.approach([word("交互后结算本局", 98, 203), word("住宿激励", 640, 200)], True, frame)
+        movement.navigator.hold_key.assert_called_once_with(ord("W"), 0.43)
+        movement.navigator.press_key.assert_not_called()
+
+    def test_checkout_stops_if_walking_does_not_bring_the_portal_closer(self):
+        approach = CheckoutApproach(Mock())
+        frame = checkout_portal(640)
+        for _ in range(4):
+            self.assertTrue(approach.approach(frame))
+        with self.assertRaisesRegex(TimeoutError, "门框未变大"):
+            approach.approach(frame)
+        self.assertEqual(approach.navigator.hold_key.call_count, 3)
+        approach.navigator.press_key.assert_not_called()
+
     def test_checkout_rechecks_between_short_steps_and_skips_bonus_interaction(self):
         room = HotelRun(Mock(), 0)
         goal = [word("进度", 50, 87), word("12/12", 51, 109), word("交互后结算本局", 98, 203),
@@ -1206,6 +1760,17 @@ class HotelRecognitionTest(unittest.TestCase):
         summary = [word("退房离店", 639, 37), word("每周报酬", 312, 454), word("退出", 528, 658)]
         self.assertFalse(is_checkout(summary))
         self.assertTrue(is_checkout(summary + [word("重新挑战", 750, 657)]))
+
+    def test_checkout_requires_a_result_title_and_both_buttons_in_place(self):
+        buttons = [word("退出", 528, 658), word("重新挑战", 750, 657)]
+        self.assertFalse(is_checkout([word("12/12", 662, 68), *buttons]))
+        self.assertFalse(is_checkout([word("退房离店", 731, 374), *buttons]))
+        for title in ("退房离店", "住宿中止"):
+            heading = word(title, 639, 38)
+            self.assertTrue(is_checkout([heading, *buttons]))
+            self.assertFalse(is_checkout([heading, buttons[0]]))
+            self.assertFalse(is_checkout([heading, buttons[1]]))
+            self.assertFalse(is_checkout([heading, word("退出", 750, 657), word("重新挑战", 528, 658)]))
 
     def test_weekly_all_stops_on_full_and_returns_via_tier_page(self):
         hotel = Hotel(Mock(), Mock())

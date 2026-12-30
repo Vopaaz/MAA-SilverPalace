@@ -265,6 +265,16 @@ class GameActionTest(unittest.TestCase):
         self.session.close.assert_called_once_with(False)
         self.context.tasker.post_stop.assert_not_called()
 
+    def test_reconnect_timeout_fails_current_task_before_stopping_following_tasks(self):
+        self.session.collect_warrant_rewards.side_effect = actions.ReconnectTimeout("游戏网络重连已超时（60 秒）")
+        with patch.object(actions, "report_progress") as report:
+            self.assertFalse(self.run_action("CollectWarrantRewards", {}))
+            report.assert_called_once_with("游戏网络重连已超时（60 秒）")
+        self.context.tasker.post_stop.assert_not_called()
+        self.assertFalse(self.run_action("CollectCityRoamingRewards", {}))
+        self.session.collect_city_roaming_rewards.assert_not_called()
+        self.context.tasker.post_stop.assert_called_once()
+
     def test_unrecovered_collection_blocks_close_until_successful_retry(self):
         self.session.collect_property_income.side_effect = [TimeoutError(), None]
         self.assertTrue(self.run_action("StartGame", {}))

@@ -9,6 +9,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from .coffee_workshop import CoffeeOptions
+from .connection import ReconnectTimeout
 from .core import GameSession
 from .hotel.options import HotelOptions
 from .installation import Installation, detect_installation
@@ -56,7 +57,7 @@ class GameAction(CustomAction):
         try:
             if self.stop_pending:
                 self.stop_pending = False
-                raise RuntimeError("上项失败后未能返回主世界，已停止后续任务。")
+                raise RuntimeError("上项失败后未能确认主世界，已停止后续任务。")
             if self.blocking_task and name not in ("StartGame", self.blocking_task):
                 raise RuntimeError("本轮任务已停止，已跳过后续任务。")
             with reserve_game():
@@ -67,7 +68,7 @@ class GameAction(CustomAction):
             self.blocking_task = None
             report_progress(str(error))
             return False
-        except UnrecoveredTaskFailure as error:
+        except (UnrecoveredTaskFailure, ReconnectTimeout) as error:
             self.blocking_task = name
             self.stop_pending = True
             report_progress(str(error))

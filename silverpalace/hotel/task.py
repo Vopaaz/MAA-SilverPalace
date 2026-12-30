@@ -8,7 +8,9 @@ from ..navigation import GameNavigator
 from .lobby import HotelLobby, is_tier_page
 from .options import WEEKLY_MAX, HotelOptions
 from .rewards import panel_score
-from .run import HotelRun, can_move, has_room_objective, has_room_progress, matches_active_room, read_room_hud
+from .run import (
+    HotelRun, can_move, has_room_objective, has_room_progress, matches_active_room, read_room_hud, tier_center_x,
+)
 
 
 @dataclass
@@ -66,12 +68,13 @@ class Hotel:
 
         def active(frame: np.ndarray) -> bool | None:
             fields = self.lobby.read(frame)
-            if options.claims == 0 and matches_active_room(fields, options.wing, options.difficulty):
+            if options.claims == 0 and matches_active_room(fields, options.wing, options.difficulty, frame):
                 return True
             fields = read_room_hud(nav.screen, frame, fields)
             if has_room_objective(fields):
-                tier = nav.screen.read(frame, (24, 154, 160, 28), line=True)
-                if matches_active_room([*fields, *tier], options.wing, options.difficulty):
+                right = tier_center_x(options.wing) + 16
+                tier = nav.screen.read(frame, (24, 154, right - 24, 28), line=True)
+                if matches_active_room([*fields, *tier], options.wing, options.difficulty, frame):
                     return True
             return None
 

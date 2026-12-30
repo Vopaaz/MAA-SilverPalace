@@ -3,7 +3,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..navigation import GameNavigator
-from .doorway import DoorApproach
+from .checkout import CheckoutApproach
+from .doorway import DoorApproach, Threshold, find_thresholds
 from .rooms import BATTLES, Choice, Fields, find_door, locate, normalize_door, read_objective
 
 
@@ -18,7 +19,47 @@ def has_door_caption(white: np.ndarray, x: int, y: int) -> bool:
     return 15 <= border <= 108 and 10 <= caption <= 118 and surrounding <= 14
 
 
-def find_battle_icon(white: np.ndarray, red: np.ndarray) -> Choice | None:
+def find_caption_row(text: np.ndarray, margin: int) -> int | None:
+    center = text.shape[1] // 2
+    left = text[:, :center - margin + 1].any(axis=1)
+    right = text[:, center + margin:].any(axis=1)
+    rows = np.flatnonzero(left & right)
+    return int(rows[len(rows) // 2]) if len(rows) >= 3 else None
+
+
+def find_enclosed_pixels(white: np.ndarray) -> np.ndarray:
+    left = np.logical_or.accumulate(white, axis=1)
+    right = np.logical_or.accumulate(white[:, ::-1], axis=1)[:, ::-1]
+    return left & right
+
+
+def locate_sign_caption(white: np.ndarray, x: int, y: int) -> int | None:
+    if has_door_caption(white, x, y):
+        row = find_caption_row(white[y + 9:y + 23, x - 15:x + 16], 5)
+        if row is not None:
+            return y + 14
+    border = white[y - 14:y + 14, x - 14:x + 14].sum()
+    if not 24 <= x < white.shape[1] - 24 or not 75 <= border <= 290:
+        return None
+    surrounding = white[y - 17:y + 14, x - 20:x + 20].sum() - border
+    if surrounding >= 14:
+        return None
+    row = find_caption_row(white[y + 15:y + 38, x - 24:x + 25], 12)
+    return y + 15 + row if row is not None else None
+
+
+def find_blue_caption(white: np.ndarray, blue: np.ndarray, x: int, y: int) -> int | None:
+    caption_y = locate_sign_caption(white, x, y)
+    if caption_y is None:
+        return None
+    area = np.s_[y - 14:y + 14, x - 14:x + 14]
+    border = white[area]
+    ink = blue[area] & ~border
+    enclosed = ink & find_enclosed_pixels(border) & find_enclosed_pixels(border.T).T
+    return caption_y if enclosed.sum() >= max(8, ink.sum() / 3) else None
+
+
+def find_battle_icons(white: np.ndarray, red: np.ndarray) -> tuple[Choice, ...]:
     height, width = white.shape
     density = red.reshape(height // 8, 8, width // 8, 8).sum(axis=(1, 3))
     candidates = []
@@ -32,19 +73,15 @@ def find_battle_icon(white: np.ndarray, red: np.ndarray) -> Choice | None:
         caption = white[y + 15:y + 42, x - 20:x + 20].sum()
         if 30 <= caption <= 300 and white[y - 20:y - 14, x - 20:x + 20].sum() < 10:
             candidates.append((density[row, column], x, y))
-    if not candidates:
-        return None
-    _, x, y = max(candidates)
-    return Choice("战斗", (256 + x, 32 + y + 24))
+    return tuple(Choice("战斗", (256 + x, 32 + y + 24)) for _, x, y in sorted(candidates, reverse=True))
 
 
-def find_distant_door(image: np.ndarray, fields: Fields = ()) -> Choice | None:
+def find_distant_door(image: np.ndarray, fields: Fields = (), bands: tuple[Threshold, ...] | None = None) -> Choice | None:
     area = image[32:400, 256:1248, :3].astype(np.int16)
     blue, green, red = area.transpose(2, 0, 1)
     white = area.min(axis=2) > 150
     red_icon = (red - green >= 22) & (red - blue > 15) & (blue >= green - 12) & (red > 85)
-    if battle_icon := find_battle_icon(white, red_icon):
-        return battle_icon
+    battles = find_battle_icons(white, red_icon)
     blue_icon = (blue - red >= 22) & (blue - green >= 16) & (blue > 85)
     hooks = [c.point for c in locate(fields, 210, 30, 1280, 400) if "钩索" in c.label]
     height, width = white.shape
@@ -56,32 +93,37 @@ def find_distant_door(image: np.ndarray, fields: Fields = ()) -> Choice | None:
             continue
         if any(abs(x + 256 - hx) < 35 and 15 < y + 32 - hy < 65 for hx, hy in hooks):
             continue
-        if not has_door_caption(white, x, y):
-            continue
         icon = np.s_[y - 7:y + 8, x - 7:x + 8]
-        battle = red_icon[icon].sum() >= 10
-        if battle or blue_icon[icon].sum() >= 10:
-            candidates.append((battle, density[row, column], x, y))
-    if not candidates:
+        if red_icon[icon].sum() >= 10 and has_door_caption(white, x, y):
+            candidates.append((True, density[row, column], x, y + 14))
+        elif blue_icon[icon].sum() >= 10 and (caption_y := find_blue_caption(white, blue_icon, x, y)):
+            candidates.append((False, density[row, column], x, caption_y))
+    small_icons = tuple(Choice("战斗" if battle else "远处门牌", (256 + x, 32 + y))
+                        for battle, _, x, y in sorted(candidates, reverse=True))
+    icons = battles + small_icons
+    if not icons:
         return None
-    battle, _, x, y = max(candidates)
-    return Choice("战斗" if battle else "远处门牌", (256 + x, 32 + y + 14))
+    if bands is None:
+        bands = find_thresholds(image)
+    return next((icon for icon in icons if any(band.matches_sign(icon) for band in bands)), icons[0])
 
 
-def find_target(fields: Fields, seek_bonus: bool) -> Choice | None:
+def find_target(fields: Fields, seek_bonus: bool, expected_x: int | None = None) -> Choice | None:
     labels = locate(fields, 25, 8, 1250, 510)
     objective = read_objective(fields)
     if seek_bonus:
         return next((c for c in labels if c.label == "住宿激励"), None)
     if "结算本局" in objective:
         return next((c for c in labels if c.label == "退房离店"), None)
+    if "扇门" in objective or "房间" in objective:
+        return find_door(fields, expected_x)
     if "事件" in objective:
-        return next((Choice("随机事件", c.point) for c in labels
-                     if c.label in ("随机事件", "随机事", "随机", "机事件")
+        return next((Choice("随机事件", c.point) for c in map(normalize_door, labels)
+                     if c.label in ("随机事件", "随机")
                      and not (c.point[0] < 270 and c.point[1] < 218)), None)
     if "交互" in objective:
         return next((c for c in map(normalize_door, labels) if c.label in BATTLES and c.point[1] > 125), None)
-    return find_door(fields)
+    return None
 
 
 @dataclass
@@ -91,9 +133,11 @@ class HotelMovement:
     previous: Choice | None = None
     estimated_offset: float | None = None
     door: DoorApproach = field(init=False)
+    checkout: CheckoutApproach = field(init=False)
 
     def __post_init__(self) -> None:
         self.door = DoorApproach(self.navigator)
+        self.checkout = CheckoutApproach(self.navigator)
 
     def walk(self, key: str, duration: float, settle: float = 0.95) -> None:
         self.navigator.hold_key(ord(key), duration)
@@ -123,20 +167,28 @@ class HotelMovement:
         else:
             raise TimeoutError("环视后仍未找到旅馆目标，已停止移动。")
 
+    def approach_door(self, fields: Fields, target: Choice | None, image: np.ndarray | None) -> None:
+        bands = find_thresholds(image) if image is not None else ()
+        icon_only = False
+        if image is not None and (not target or not self.door.last_action and target.label == "战斗困难"):
+            icon = find_distant_door(image, fields, bands)
+            if icon and (not target or icon.label == "战斗"):
+                target = icon
+                icon_only = True
+        landmarks = [c.point[0] for c in locate(fields, 210, 30, 1150, 370) if "钩索" in c.label]
+        self.door.advance(target, bands, icon_only=icon_only, landmarks=landmarks)
+
     def approach(self, fields: Fields, seek_bonus: bool, image: np.ndarray | None = None) -> None:
-        target = find_target(fields, seek_bonus)
+        target = find_target(fields, seek_bonus, self.door.expected_x)
         objective = read_objective(fields)
         if not seek_bonus and ("扇门" in objective or "房间" in objective):
-            icon_only = False
-            if image is not None and (not target or target.label == "战斗困难"):
-                icon = find_distant_door(image, fields)
-                if not target or icon and icon.label == "战斗":
-                    target = icon
-                    icon_only = icon is not None
-            landmarks = [c.point[0] for c in locate(fields, 210, 30, 1150, 370) if "钩索" in c.label]
-            self.door.advance(target, image, icon_only=icon_only, landmarks=landmarks)
+            self.approach_door(fields, target, image)
             return
         if not target:
+            if (image is not None and "结算本局" in objective and not self.previous
+                    and not find_target(fields, not seek_bonus) and self.checkout.approach(image)):
+                self.turns = 0
+                return
             self.search(seek_bonus, "事件" in objective)
             return
         self.previous = target

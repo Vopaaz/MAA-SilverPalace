@@ -1,16 +1,15 @@
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from unicodedata import normalize
 
 import numpy as np
 
 from ..navigation import GameNavigator
 from ..training_pages import TrainingPages, read_near
 from ..vision import Point, find_text, has_keyed_prompt, is_same_button
-from .options import HotelOptions, MERIT, RECOMMENDED_LEVELS, TIER_NUMERALS, WINGS, WEEKLY_MAX, get_level_offset
+from .options import HotelOptions, MERIT, RECOMMENDED_LEVELS, WINGS, WEEKLY_MAX, get_level_offset
 from .rewards import HotelRewards, is_weekly_panel
-from .rooms import Fields, check_notice, locate
+from .rooms import Fields, check_notice, locate, read_tier_number
 
 
 class TierUnavailable(RuntimeError):
@@ -62,8 +61,8 @@ def read_selected_tier(fields: Fields, wing: str) -> int | None:
               if c.label.startswith("+")}
     if merits or find_text(fields, "通关周功绩"):
         return tier if merits == {f"+{MERIT[index]}"} else None
-    labels = {normalize("NFKC", c.label) for c in locate(fields, 950, 90, 1060, 111)}
-    return tier if "难度" + TIER_NUMERALS[tier - 1] in labels else None
+    labels = (c.label.removeprefix("难度") for c in locate(fields, 950, 90, 1060, 111) if c.label.startswith("难度"))
+    return tier if any(read_tier_number(label) == tier for label in labels) else None
 
 
 def find_resume_button(fields: Fields) -> Point | None:
@@ -279,8 +278,10 @@ class HotelLobby:
             nav.click_verified((109 + (tier - 1) * 192, 651), lambda f: tier in unlocked_tiers(self.read(f), options.wing))
             nav.wait(1.2)
         fields = self.read(nav.capture())
-        if not matches_tier(fields, options, tier):
-            raise RuntimeError("旅馆推荐等级和周功绩与所选难度不符。")
+        selected = read_selected_tier(fields, options.wing)
+        if selected != tier:
+            current = f"当前难度为 {selected}" if selected else "未能核对难度标记和推荐等级"
+            raise RuntimeError(f"旅馆「{options.wing}」目标难度 {tier}，{current}，未入住。")
         if read_near(fields, "配置阵容", 1092, 657):
             raise TierUnavailable(
                 f"旅馆「{options.wing}」难度 {tier} 阵容未配置完成。请在游戏内点击「配置阵容」，"

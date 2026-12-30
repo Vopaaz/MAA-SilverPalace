@@ -1,10 +1,10 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from time import monotonic
 from typing import TypeVar
 
 import numpy as np
 
+from .connection import monotonic
 from .vision import CaptureError, Point, Screen, find_text, is_same_button, requires_reward_selection
 from .windows import RECOGNITION_SIZE, TARGET_SIZE
 
@@ -82,20 +82,30 @@ class GameNavigator:
         return False
 
     def run_with_recovery(
-        self, run: Callable[[], None], on_task_page: Callable[[np.ndarray], bool], report: Callable[[str], None]
+        self, run: Callable[[], None], on_task_page: Callable[[np.ndarray], bool], report: Callable[[str], None],
+        *, retry_collection: bool = False,
     ) -> None:
-        try:
-            run()
-        except CaptureError:
-            raise
-        except (TimeoutError, RuntimeError) as error:
-            self.wait(0)
-            report(f"**当前任务失败。{error}** 正在检查能否返回主世界。")
+        for attempt in range(2):
+            recoveries = self.screen.reconnections
             try:
-                self.recover_world(on_task_page)
-            except (TimeoutError, RuntimeError) as recovery_error:
-                raise UnrecoveredTaskFailure(str(recovery_error)) from recovery_error
-            raise RecoveredTaskFailure("已确认回到主世界，保留本项的失败记录，继续后续任务。") from error
+                run()
+                return
+            except CaptureError:
+                raise
+            except (TimeoutError, RuntimeError) as error:
+                self.wait(0)
+                can_retry = retry_collection and attempt == 0
+                if can_retry and self.screen.reconnections != recoveries:
+                    report("重连后任务页面已改变，正在检查能否返回主世界。")
+                else:
+                    report(f"**当前任务失败。{error}** 正在检查能否返回主世界。")
+                try:
+                    self.recover_world(on_task_page)
+                except (TimeoutError, RuntimeError) as recovery_error:
+                    raise UnrecoveredTaskFailure(str(recovery_error)) from recovery_error
+                if not can_retry or self.screen.reconnections == recoveries:
+                    raise RecoveredTaskFailure("已确认回到主世界，保留本项的失败记录，继续后续任务。") from error
+                report("已确认回到主世界，重新检查一次可领取内容。")
 
     def recover_world(self, on_task_page: Callable[[np.ndarray], bool]) -> None:
         def identify(image: np.ndarray) -> str | None:
@@ -235,7 +245,9 @@ class GameNavigator:
     def return_to_world(self, on_source_page: Callable[[np.ndarray], bool]) -> None:
         self.wait(1.2)
         if not on_source_page(self.capture()):
-            raise RuntimeError("返回前画面已改变，已停止操作。")
+            self.wait(0.5)
+            if not on_source_page(self.capture()):
+                raise RuntimeError("未能确认返回前的页面，已停止操作。")
         self.press_escape()
         self.wait(2.5)
         if on_source_page(self.capture()):

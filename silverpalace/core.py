@@ -1,12 +1,13 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from time import monotonic, sleep
+from time import sleep
 
 from maa.context import Context
 
 from .city_roaming import CityRoamingRewards
 from .coffee_workshop import CoffeeOptions, CoffeeWorkshop
 from .combat import Combat
+from .connection import ConnectionMonitor, monotonic
 from .display import set_fullscreen
 from .hotel.options import HotelOptions
 from .hotel.task import Hotel
@@ -66,22 +67,22 @@ class GameSession:
     def collect_property_income(self) -> None:
         navigator = self.create_navigator()
         task = PropertyIncome(navigator, self.report)
-        navigator.run_with_recovery(task.collect, task.is_property_page, self.report)
+        navigator.run_with_recovery(task.collect, task.is_property_page, self.report, retry_collection=True)
 
     def collect_warrant_rewards(self) -> None:
         navigator = self.create_navigator()
         task = WarrantRewards(navigator, self.report)
-        navigator.run_with_recovery(task.collect, task.has_title, self.report)
+        navigator.run_with_recovery(task.collect, task.has_title, self.report, retry_collection=True)
 
     def collect_city_roaming_rewards(self) -> None:
         navigator = self.create_navigator()
         task = CityRoamingRewards(navigator, self.report)
-        navigator.run_with_recovery(task.collect, task.is_roaming, self.report)
+        navigator.run_with_recovery(task.collect, task.is_roaming, self.report, retry_collection=True)
 
     def collect_mail_rewards(self) -> None:
         navigator = self.create_navigator()
         task = MailRewards(navigator, self.report)
-        navigator.run_with_recovery(task.collect, task.has_title, self.report)
+        navigator.run_with_recovery(task.collect, task.has_title, self.report, retry_collection=True)
 
     def run_coffee_workshop(self, options: CoffeeOptions) -> None:
         navigator = self.create_navigator()
@@ -144,6 +145,9 @@ class GameSession:
             self.wait(0.5)
         return None
 
+    def bind_game(self, game: Window) -> Screen:
+        return Screen(game, self.context, ConnectionMonitor(self.wait, self.report))
+
     def connect_game(self, game: Window) -> Screen:
         game.restore()
         for attempt in range(5):
@@ -153,7 +157,7 @@ class GameSession:
                 self.wait(1)
             if game.client_size() == TARGET_SIZE:
                 try:
-                    screen = Screen(game, self.context)
+                    screen = self.bind_game(game)
                     if screen.capture().shape[:2] == RECOGNITION_SIZE[::-1]:
                         self.report("已连接游戏，客户区为 1920 × 1080")
                         return screen
@@ -254,6 +258,7 @@ class GameSession:
         if game_running(self.install):
             game = self.wait_for_window(20)
             if game:
+                self.bind_game(game).capture()
                 self.wait()
                 game.request_close()
                 self.report("已请求游戏正常退出")
