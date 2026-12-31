@@ -5,7 +5,7 @@ import numpy as np
 
 from ..combat import BattleState, Combat, identify_battle
 from ..training_pages import read_near
-from ..vision import find_text, is_same_button, requires_reward_selection
+from ..vision import find_text, is_same_button
 from .rooms import (
     Fields, can_confirm_card, card_description, card_page, check_notice, choose_card, choose_dialogue,
     Choice, find_progress_action, is_event_dialogue, locate, provides_sustain, read_room,
@@ -31,7 +31,7 @@ def can_confirm(image: np.ndarray, fields: Fields) -> bool:
 def is_card_notice(fields: Fields) -> bool:
     action = find_progress_action(fields)
     card = card_page(fields) or any(c.label.startswith("获得") for c in locate(fields, 380, 10, 900, 100))
-    return bool(card and action and action.label == "关闭提示" and not requires_reward_selection(fields))
+    return bool(card and action and action.label == "关闭提示")
 
 
 def is_reshape(fields: Fields) -> bool:

@@ -14,7 +14,7 @@ from silverpalace.hotel.movement import HotelMovement, find_distant_door, find_t
 from silverpalace.hotel.options import HotelOptions
 from silverpalace.hotel.rewards import HotelRewards, panel_score, pending_weekly, read_offer
 from silverpalace.hotel.rooms import Choice, check_notice, choose_card, choose_dialogue, find_door, find_progress_action, is_defeat, read_room
-from silverpalace.hotel.run import HotelRun, can_move, is_checkout, is_partial_settlement, matches_active_room
+from silverpalace.hotel.run import HotelRun, can_move, is_checkout, is_partial_settlement, matches_active_room, read_room_hud
 from silverpalace.hotel.task import Hotel
 from silverpalace.navigation import GameNavigator
 from silverpalace.vision import Screen
@@ -245,7 +245,7 @@ class HotelTaskTest(unittest.TestCase):
         self.assertFalse(can_move(self.lobby.read.return_value[:-1]))
         nav.screen.read.side_effect = [
             [word("进度", 52, 83)], [word("9/12", 53, 108)],
-            [word("选择一扇门进入下一房间", 127, 202)], [word("辉煌岁月层级难度Ⅲ", 104, 168)],
+            [word("辉煌岁月层级难度Ⅲ", 104, 168)],
         ]
         nav.wait_for.side_effect = lambda read, *_: self.assertTrue(read(nav.capture()))
         self.task.run(options(difficulty="3", run_limit="1"))
@@ -340,6 +340,23 @@ class HotelTaskTest(unittest.TestCase):
         self.lobby.collect_weekly.assert_called_with(1900)
         self.assertEqual(self.lobby.leave.call_count, 2)
 
+    @patch("silverpalace.hotel.task.HotelRun")
+    def test_resume_from_initial_card_selection_counts_the_current_stay(self, visit):
+        nav = self.task.navigator
+        nav.screen.in_world.return_value = False
+        self.lobby.has_tab.return_value = False
+        self.lobby.read.return_value = [
+            word("催化剂选择", 113, 42), word("查看催化剂", 939, 39),
+            word("复活已死亡的主控角色", 640, 352), word("确认", 1143, 658),
+        ]
+        nav.wait_for.side_effect = lambda read, *_: self.assertTrue(read(nav.capture()))
+        visit.return_value.play.return_value = 0
+        self.task.run(options(wing="摩登时代", difficulty="highest", run_limit="1"))
+        visit.assert_called_once_with(self.task.combat, 0)
+        self.lobby.open.assert_not_called()
+        self.lobby.enter.assert_not_called()
+        self.task.combat.restore_pending.assert_called_once()
+
     def test_resume_checkout_without_weekly_merit_exits_once_and_finishes_the_requested_run(self):
         summary = [word("退房离店", 639, 38), word("12/12", 662, 68),
                    word("会员特权", 364, 455), word("积分兑换", 467, 455),
@@ -400,6 +417,25 @@ class HotelEncounterVerificationTest(unittest.TestCase):
         self.scene = [word("进度", 45, 80), word("随机事件", 399, 153),
                       word("旅馆访客", 448, 566), word("还有另一种可能。", 643, 595)]
 
+    def test_revive_effect_is_an_option_and_only_enabled_confirmation_is_clicked(self):
+        fields = [word("催化剂选择", 113, 42), word("查看催化剂", 939, 39), word("确认", 1143, 658),
+                  word("普攻会触发燃烧", 330, 352), word("复活已死亡的主控角色。该效", 640, 352),
+                  word("果同一场战斗内只可触发1", 640, 372), word("协战", 583, 474),
+                  word("普攻会触发[真实][低频]", 947, 352), word("R刷新", 918, 658)]
+        self.screen.read.return_value = fields
+        self.assertTrue(self.visit.advance_room(self.image, fields, 3))
+        self.screen.click.assert_called_once_with((945, 303))
+        self.image[644:673, 1090:1205] = 180
+        self.assertTrue(self.visit.advance_room(self.image, fields, 0))
+        self.assertEqual(self.screen.click.call_args_list, [call((945, 303)), call((1143, 658))])
+
+    def test_incomplete_card_screen_does_not_fall_back_to_generic_confirmation(self):
+        fields = [word("催化剂选择", 113, 42), word("确认", 1143, 658)]
+        self.screen.read.return_value = fields
+        self.assertFalse(self.visit.advance_room(self.image, fields, 3))
+        self.assertFalse(matches_active_room(fields, "摩登时代", "2"))
+        self.screen.click.assert_not_called()
+
     def test_room_counter_is_optional_when_dialogue_and_event_identify_the_room(self):
         for counter in ([], [word("7112", 48, 103)], [word("1/12", 48, 103, 0.4)]):
             with self.subTest(counter=counter):
@@ -444,6 +480,90 @@ class HotelEncounterVerificationTest(unittest.TestCase):
 
 
 class HotelRecognitionTest(unittest.TestCase):
+    def test_room_reread_replaces_fragments_without_repeating_the_objective(self):
+        screen = Mock()
+        image = np.zeros((720, 1280, 3), np.uint8)
+        objective = word("选择一扇门进入下一房间", 140, 203)
+        fields = [word("进度", 50, 87), OCRResult(Rect(38, 103, 12, 15), 0.98, "1"),
+                  word("冲刺", 1210, 633), objective]
+        screen.read.return_value = [OCRResult(Rect(26, 96, 54, 25), 0.99, "1/12")]
+        result = read_room_hud(screen, image, fields)
+        self.assertEqual(read_room(result), (1, 12))
+        self.assertEqual(result.count(objective), 1)
+        self.assertIsNone(read_room(fields))
+        screen.read.assert_called_once_with(image, (26, 96, 54, 25), line=True)
+
+    def test_only_fragments_from_the_same_read_can_form_a_room_number(self):
+        self.assertEqual(read_room([word("1", 38, 109), word("1/12", 63, 109)]), (11, 12))
+        screen = Mock()
+        screen.read.side_effect = [[word("/12", 63, 109)], []]
+        fields = [word("进度", 50, 87), word("1", 38, 109), word("跳跃", 1210, 633)]
+        self.assertIsNone(read_room(read_room_hud(screen, Mock(), fields)))
+
+    @patch("silverpalace.hotel.doorway.TRACE_PATH")
+    @patch("silverpalace.hotel.doorway.monotonic")
+    def test_isolated_room_jump_keeps_the_search_until_the_next_room(self, clock, trace_path):
+        visit = HotelRun(Mock(), 0)
+        objective = word("选择一扇门进入下一房间", 140, 203)
+        hud = [word("进度", 50, 87), objective]
+        first = [*hud, word("1/12", 53, 109), word("战斗", 640, 195)]
+        clock.return_value = 10
+        visit.navigate(first)
+        door = visit.movement.door
+        visit.claimed = True
+        clock.return_value = 21
+        visit.navigate([*hud, word("11/12", 53, 109)])
+        self.assertEqual(visit.current_room, 1)
+        self.assertTrue(visit.claimed)
+        self.assertIs(door, visit.movement.door)
+        self.assertEqual(len(door.trace), 1)
+        visit.navigate(first)
+        self.assertEqual(door.started, 10)
+        clock.return_value = 110
+        visit.navigate([*hud, word("2/12", 53, 109)])
+        self.assertEqual(visit.current_room, 2)
+        self.assertFalse(visit.claimed)
+        self.assertEqual(visit.movement.door.started, 110)
+        self.assertEqual(visit.movement.door.last_action, "S")
+        self.assertEqual(visit.combat.report.call_count, 2)
+        trace_path.write_text.assert_not_called()
+
+    def test_resumed_room_accepts_a_verified_correction_after_a_bad_initial_read(self):
+        visit = HotelRun(Mock(), 0)
+        visit.observe_room([word("11/12", 53, 109)])
+        self.assertEqual(visit.current_room, 11)
+        for number in (1, 2, 4):
+            self.assertFalse(visit.observe_room([word(f"{number}/12", 53, 109)]))
+            self.assertEqual(visit.current_room, 11)
+        self.assertTrue(visit.observe_room([word("4/12", 53, 109)]))
+        self.assertEqual(visit.current_room, 4)
+
+    def test_battle_frame_can_confirm_a_room_change_before_the_progress_disappears(self):
+        visit = HotelRun(Mock(), 0)
+        visit.observe_room([word("4/12", 53, 109)])
+        visit.movement.door.started = 10
+        battle = [word("进度", 50, 87), word("5/12", 53, 109), word("简化模式"),
+                  word("锁定"), word("击败所有敌人：0/6", 125, 203)]
+        self.assertTrue(visit.advance_room(Mock(), battle, 0))
+        self.assertEqual(visit.current_room, 5)
+        self.assertIsNone(visit.movement.door.started)
+        visit.combat.perform_action.assert_called_once()
+
+    def test_combat_clock_ends_previous_door_search_without_guessing_a_room_number(self):
+        visit = HotelRun(Mock(), 1)
+        visit.observe_room([word("4/12", 53, 109)])
+        visit.movement.door.started = 10
+        visit.movement.door.expected_x = 721
+        visit.claimed = True
+        visit.battle_seconds = 15
+        battle = [word("简化模式"), word("锁定"), word("04:56.18", 638, 115)]
+        self.assertTrue(visit.advance_room(Mock(), battle, 0))
+        self.assertIsNone(visit.movement.door.started)
+        self.assertIsNone(visit.movement.door.expected_x)
+        self.assertEqual(visit.battle_seconds, 296)
+        self.assertEqual(visit.current_room, 4)
+        self.assertTrue(visit.claimed)
+
     @patch("silverpalace.hotel.run.monotonic")
     def test_only_decreasing_battle_clock_extends_room_timeout(self, clock):
         clock.return_value = 10
@@ -954,6 +1074,37 @@ class HotelRecognitionTest(unittest.TestCase):
             lobby.select_tier(options(difficulty="lowest"), 1900)
         nav.click_verified.assert_not_called()
 
+    def test_unfamiliar_card_names_and_effects_are_not_confirmation_prompts(self):
+        for title in ("催化剂选择", "礼宾卡选择", "纪念品选择"):
+            header = [word(title, 113, 42), word("查看" + title[:-2], 939, 39)]
+            for x, text in ((335, "复活后触发未知效果"), (640, "战斗失败时保留印记"), (945, "全队阵亡前触发")):
+                with self.subTest(title=title, x=x):
+                    cards = [*header, word("未见过的名称", x, 303), word(text, x, 352)]
+                    check_notice(cards)
+                    self.assertEqual(choose_card(cards), Choice(title, (x, 303)))
+                    self.assertIsNone(find_progress_action(cards))
+        bonus = [word("催化剂选择", 113, 42), word("复活时选取目标", 640, 395), word("点击空白处关闭", 639, 590)]
+        check_notice(bonus)
+        self.assertTrue(is_card_notice(bonus))
+        self.assertFalse(is_card_notice([*bonus, word("自选奖励", 639, 130)]))
+
+    def test_numbered_slots_can_identify_a_card_without_readable_effects(self):
+        fields = [word("催化剂选择", 113, 42), word("确认", 1143, 658)]
+        self.assertIsNone(choose_card(fields))
+        self.assertIsNone(choose_card([*fields, word("2", 920, 625)]))
+        self.assertEqual(choose_card([*fields, word("2", 640, 525)]).point, (640, 303))
+
+    def test_card_descriptions_do_not_hide_real_prompts_or_resource_costs(self):
+        cards = [word("催化剂选择", 113, 42), word("查看催化剂", 939, 39), word("复活主控角色", 640, 350)]
+        for warning in ("反应釜晶体", "购买精力", "支付", "破幕", "是否复活", "确认复活"):
+            with self.subTest(warning=warning), self.assertRaises(RuntimeError):
+                check_notice([*cards, word(warning, 640, 365)])
+        for warning in (word("复活", 635, 145), word("取消", 515, 508), word("确认", 750, 507)):
+            with self.assertRaises(RuntimeError):
+                check_notice([*cards, warning])
+        with self.assertRaises(RuntimeError):
+            check_notice([word("复活", 640, 350)])
+
     def test_card_requires_selection_and_enabled_confirm(self):
         cards = [word("催化剂选择"), word("化解成功后附加伤害", 335), word("普攻触发真实伤害", 640)]
         self.assertEqual(choose_card(cards).point, (640, 303))
@@ -1255,6 +1406,31 @@ class HotelRecognitionTest(unittest.TestCase):
             self.assertIsNone(door.select_threshold((other,), None))
         door.last_action = "turn"
         self.assertIsNone(door.select_threshold((Threshold(576, 738, 460, 32),), None))
+
+    @patch("silverpalace.hotel.doorway.monotonic")
+    def test_final_approach_follows_a_near_sign_without_a_visible_sill(self, clock):
+        door = DoorApproach(Mock(), started=0)
+        samples = [(57, 734, 133), (61, 388, 135), (62, 440, 134), (63, 621, 135),
+                   (65, None, None), (66, 645, 8)]
+        door.last_action = "S"
+        door.blocked_attempts = 1
+        for seconds, x, y in samples:
+            clock.return_value = seconds
+            door.advance(Choice("战斗", (x, y)) if x else None, ())
+        self.assertEqual("".join(chr(c.args[0]) for c in door.navigator.hold_key.call_args_list), "DAAWW")
+        door.navigator.turn_camera.assert_not_called()
+
+    @patch("silverpalace.hotel.doorway.monotonic")
+    def test_sign_grace_requires_approach_and_never_extends_the_deadline(self, clock):
+        for seconds, marker in ((61, Choice("战斗", (635, 138))), (61, Choice("补给商店", (635, 85))),
+                                (61, Choice("战斗", (910, 85))), (71, Choice("战斗", (635, 85)))):
+            door = DoorApproach(Mock(), started=0)
+            clock.return_value = 59
+            door.advance(Choice("战斗", (635, 138)), ())
+            clock.return_value = seconds
+            with self.assertRaisesRegex(TimeoutError, "出口"):
+                door.advance(marker, ())
+            door.navigator.hold_key.assert_called_once()
 
     @patch("silverpalace.hotel.doorway.monotonic")
     def test_timeout_allows_a_final_step_only_while_closing_on_the_same_door(self, clock):

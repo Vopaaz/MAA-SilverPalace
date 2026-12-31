@@ -14,6 +14,7 @@ Fields = Sequence[OCRResult]
 BATTLES = ("战斗", "精英战斗", "首领战斗", "战斗无尽", "无伤战斗", "战斗困难")
 DOORS = (*BATTLES, "补给商店", "随机事件")
 CARDS = ("催化剂选择", "礼宾卡选择", "纪念品选择")
+CARD_CENTERS = (335, 640, 945)
 
 
 @dataclass(frozen=True)
@@ -39,12 +40,43 @@ def is_defeat(fields: Fields) -> bool:
                 and any("催化剂" in c.label and "礼宾卡" in c.label for c in locate(fields, 480, 220, 800, 295)))
 
 
+def has_card_layout(fields: Fields) -> bool:
+    title = next((c.label for c in locate(fields, 55, 16, 325, 78) if c.label in CARDS), None)
+    if not title:
+        return False
+    return bool(can_confirm_card(fields) or read_near(fields, "查看" + title.removesuffix("选择"), 938, 40, 30)
+                or read_near(fields, "点击空白处关闭", 640, 590, 25))
+
+
+def is_card_content(field: OCRResult) -> bool:
+    left, top, width, height = field.box
+    return 245 <= top + height // 2 <= 560 and any(abs(left + width // 2 - x) <= 132 for x in CARD_CENTERS)
+
+
+def get_prompt_fields(fields: Fields) -> Fields:
+    if not has_card_layout(fields):
+        return fields
+    return tuple(field for field in fields if not is_card_content(field))
+
+
+def reject_notices(fields: Fields, terms: tuple[str, ...], category: str) -> None:
+    for item in fields:
+        if item.score < 0.5:
+            continue
+        text = "".join(item.text.split())
+        if match := next((term for term in terms if term in text), None):
+            raise RuntimeError(f"旅馆出现{category}提示「{match}」，停止操作。")
+
+
 def check_notice(fields: Fields) -> None:
-    blocked = ("补充精力", "购买精力", "兑换精力", "反应釜晶体", "充值", "支付", "破幕", "是否退出", "是否放弃",
-               "放弃本次", "重新入住", "复活", "挑战失败", "全队阵亡")
-    if any(term in field.text.replace(" ", "") for field in fields if field.score >= 0.5 for term in blocked):
-        raise RuntimeError("旅馆出现失败、消费或额外确认提示，停止操作。")
-    if any("战斗失败" in c.label for c in locate(fields, 0, 0, 1280, 700)) and not is_defeat(fields):
+    reject_notices(fields, ("补充精力", "购买精力", "兑换精力", "反应釜晶体", "充值", "支付", "破幕"), "消费")
+    reject_notices(fields, ("是否退出", "是否放弃", "放弃本次", "重新入住", "是否复活", "确认复活"), "额外确认")
+    if has_card_layout(fields) and any(c.label.lstrip("FA") in ("确认", "确定", "取消", "复活")
+                                       for c in locate(fields, 310, 490, 970, 600)):
+        raise RuntimeError("选卡页出现额外确认按钮，停止操作。")
+    prompts = get_prompt_fields(fields)
+    reject_notices(prompts, ("复活", "挑战失败", "全队阵亡"), "战斗")
+    if any("战斗失败" in c.label for c in locate(prompts, 0, 0, 1280, 700)) and not is_defeat(fields):
         raise RuntimeError("战斗失败，无法确认旅馆结算入口。")
 
 
@@ -59,9 +91,15 @@ def read_tier_number(numeral: str) -> int | None:
     return TIER_NUMERALS.index(normalized) + 1 if normalized in TIER_NUMERALS else None
 
 
+def is_room_counter(field: OCRResult) -> bool:
+    left, top, width, height = field.box
+    return 20 <= left + width // 2 <= 90 and 98 <= top + height // 2 <= 126
+
+
 def read_room(fields: Fields) -> tuple[int, int] | None:
-    parts = sorted(locate(fields, 20, 98, 90, 126), key=lambda c: c.point)
-    labels = [c.label for c in parts]
+    parts = sorted((item for item in fields if item.score >= 0.68 and is_room_counter(item)),
+                   key=lambda item: item.box[0])
+    labels = ["".join(item.text.split()) for item in parts]
     for label in ["".join(labels), *labels]:
         match = re.fullmatch(r"(\d{1,2})/(8|12|13)", label)
         if match and 1 <= int(match[1]) <= int(match[2]):
@@ -144,11 +182,16 @@ def choose_card(fields: Fields, need_sustain: bool = True) -> Choice | None:
     if not page:
         return None
     cards = []
-    for x in (335, 640, 945):
+    for x in CARD_CENTERS:
         description = card_description(fields, x)
         if description:
             cards.append((rate_card(description, need_sustain), Choice(page, (x, 303))))
-    return max(cards, key=lambda item: item[0])[1] if cards else None
+    if cards:
+        return max(cards, key=lambda item: item[0])[1]
+    if has_card_layout(fields):
+        return next((Choice(page, (x, 303)) for index, x in enumerate(CARD_CENTERS, 1)
+                     if read_near(fields, str(index), x, 525)), None)
+    return None
 
 
 def can_confirm_card(fields: Fields) -> bool:
@@ -156,15 +199,18 @@ def can_confirm_card(fields: Fields) -> bool:
 
 
 def find_progress_action(fields: Fields) -> Choice | None:
-    words = "".join(item.text for item in fields if item.score >= 0.5).replace(" ", "")
+    prompts = get_prompt_fields(fields)
+    words = "".join(item.text for item in prompts if item.score >= 0.5).replace(" ", "")
     blocked = ("精力", "晶体", "支付", "购买", "兑换", "充值", "破幕", "终止", "结算", "退出", "放弃",
                "重新挑战", "复活", "自选奖励", "登记入住", "续订客房")
     if any(term in words for term in blocked):
         return None
-    if not can_confirm_card(fields) and not requires_reward_selection(fields):
-        for button in locate(fields, 210, 300, 1240, 690):
+    if not can_confirm_card(fields) and not requires_reward_selection(prompts):
+        for button in locate(prompts, 210, 300, 1240, 690):
             if re.fullmatch(r"(?:请)?(?:点击|轻触|单击)(?:任意|空白|屏幕).{0,5}(?:继续|关闭)", button.label):
                 return Choice("关闭提示", button.point)
+    if card_page(fields):
+        return None
     labels = ("继续", "继续前进", "下一步", "知道了", "我知道了", "确认", "确定")
     buttons = locate(fields, 245, 350, 1220, 690)
     return next((Choice(label, button.point) for label in labels for button in buttons

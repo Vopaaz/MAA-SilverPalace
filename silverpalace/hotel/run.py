@@ -13,8 +13,8 @@ from .movement import HotelMovement, has_bonus
 from .options import WINGS
 from .rewards import HotelRewards
 from .rooms import (
-    Fields, find_interaction, find_progress_action, is_defeat, is_event_dialogue,
-    locate, read_objective, read_room, read_tier_number,
+    Fields, choose_card, find_interaction, find_progress_action, has_card_layout, is_defeat, is_event_dialogue,
+    is_room_counter, locate, read_objective, read_room, read_tier_number,
 )
 
 
@@ -65,10 +65,15 @@ def has_room_objective(fields: Fields) -> bool:
 def read_room_hud(screen: Screen, image: np.ndarray, fields: Fields) -> Fields:
     if has_room_objective(fields) or not (has_room_progress(fields) or can_move(fields)):
         return fields
-    progress = [] if read_near(fields, "进度", 50, 87, 20) else screen.read(image, (28, 70, 49, 27), line=True)
-    counter = [] if read_room(fields) else screen.read(image, (26, 96, 54, 25), line=True)
-    objective = screen.read(image, (45, 194, 205, 19), line=True)
-    return [*fields, *progress, *counter, *objective]
+    if not read_near(fields, "进度", 50, 87, 20):
+        fields = [*fields, *screen.read(image, (28, 70, 49, 27), line=True)]
+    if not read_room(fields):
+        counter = screen.read(image, (26, 96, 54, 25), line=True)
+        if read_room(counter):
+            fields = [item for item in fields if not is_room_counter(item)] + counter
+    if has_room_objective(fields):
+        return fields
+    return [*fields, *screen.read(image, (45, 194, 205, 19), line=True)]
 
 
 def tier_center_x(wing: str) -> int:
@@ -94,10 +99,12 @@ def count_tier_strokes(image: np.ndarray, wing: str) -> int | None:
 
 
 def matches_active_room(fields: Fields, wing: str, difficulty: str, image: np.ndarray | None = None) -> bool:
-    if wing == "auto":
-        return any(matches_active_room(fields, name, difficulty, image) for name in WINGS)
     if is_event_dialogue(fields) or is_card_notice(fields) or is_defeat(fields) or is_checkout(fields):
         return True
+    if has_card_layout(fields) and choose_card(fields):
+        return True
+    if wing == "auto":
+        return any(matches_active_room(fields, name, difficulty, image) for name in WINGS)
     if not has_room_objective(fields):
         return False
     prefix = wing + "层级难度"
@@ -123,24 +130,37 @@ class HotelRun:
         self.encounter = HotelEncounter(self.combat, self.rewards.read)
         self.movement = HotelMovement(self.navigator)
         self.current_room = 0
+        self.pending_room: tuple[int, int] | None = None
         self.claimed = False
         self.defeated = False
         self.last_progress = monotonic()
         self.battle_seconds: int | None = None
 
-    def observe_room(self, fields: Fields) -> None:
+    def observe_room(self, fields: Fields) -> bool:
         room = read_room(fields)
-        if room and room[0] > self.current_room:
-            self.current_room = room[0]
-            self.claimed = False
-            self.movement = HotelMovement(self.navigator)
-            self.last_progress = monotonic()
-            self.battle_seconds = None
-            self.combat.report(f"希尔伯特旅馆第 {room[0]}/{room[1]} 间")
+        previous = self.pending_room
+        self.pending_room = None
+        if not room or room[0] == self.current_room:
+            return True
+        if self.current_room and room[0] != self.current_room + 1 and room != previous:
+            self.pending_room = room
+            return False
+        self.current_room = room[0]
+        self.claimed = False
+        self.movement = HotelMovement(self.navigator)
+        self.last_progress = monotonic()
+        self.battle_seconds = None
+        self.combat.report(f"希尔伯特旅馆第 {room[0]}/{room[1]} 间")
+        return True
 
     def observe_battle_progress(self, fields: Fields) -> None:
         seconds = read_battle_countdown(fields)
-        if seconds is None or self.battle_seconds is not None and seconds >= self.battle_seconds:
+        if seconds is None:
+            return
+        if self.movement.door.started is not None:
+            self.movement = HotelMovement(self.navigator)
+            self.battle_seconds = None
+        if self.battle_seconds is not None and seconds >= self.battle_seconds:
             return
         if self.battle_seconds is not None:
             self.last_progress = monotonic()
@@ -168,7 +188,9 @@ class HotelRun:
             fields = read_room_hud(self.navigator.screen, image, fields)
         if not can_move(fields):
             return False
-        self.observe_room(fields)
+        if not self.observe_room(fields):
+            self.navigator.wait(0.3)
+            return True
         seek_bonus = self.remaining > 0 and not self.claimed and has_bonus(fields)
         interaction = find_interaction(fields)
         if interaction == "退房离店" and not seek_bonus and "结算本局" in read_objective(fields):
@@ -208,6 +230,8 @@ class HotelRun:
     def advance_room(self, image: np.ndarray, fields: Fields, idle_seconds: float) -> bool:
         try:
             if self.encounter.act(image, fields):
+                if has_room_progress(fields):
+                    self.observe_room(fields)
                 self.observe_battle_progress(fields)
                 return True
             if idle_seconds > 1 and not can_move(fields) and (action := find_progress_action(fields)):

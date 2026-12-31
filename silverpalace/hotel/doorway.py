@@ -14,6 +14,8 @@ from .rooms import Choice
 
 SEARCH_TOP = 256
 DISTANT_ALIGNMENT = 60
+NEAR_SIGN_Y = 155
+NEAR_ALIGNMENT = 150
 SIGN_VERTICAL_TOLERANCE = 60
 TRACK_RADIUS = 150
 SEARCH_SECONDS = 60
@@ -167,7 +169,7 @@ class DoorApproach:
         target = self.select_threshold(bands, marker)
         elapsed = now - self.started
         if elapsed > SEARCH_SECONDS and (elapsed > SEARCH_SECONDS + FINAL_APPROACH_SECONDS
-                                         or not self.is_closing_in(target)):
+                                         or not self.is_closing_in(target, marker, icon_only)):
             raise TimeoutError("寻找旅馆出口超时，已停止移动。")
         if target is None and marker and not icon_only and self.tracks_same_sign(marker):
             self.expected_x = marker.point[0]
@@ -190,11 +192,28 @@ class DoorApproach:
     def tracks_threshold(self, band: Threshold) -> bool:
         return self.previous is not None and band.follows(self.previous, advancing=self.last_action == "W")
 
-    def is_closing_in(self, target: Threshold | None) -> bool:
-        if not target or not target.near or self.last_action not in ("W", "A", "D"):
+    def is_closing_in(self, target: Threshold | None, marker: Choice | None, icon_only: bool) -> bool:
+        if not target:
+            return not icon_only and self.is_approaching_sign(marker)
+        if not target.near or self.last_action not in ("W", "A", "D"):
             return False
         return (self.expected_x is not None and abs(target.x - self.expected_x) <= self.tracking_radius
                 and self.tracks_threshold(target) and not self.lacks_progress(target, None))
+
+    def is_approaching_sign(self, marker: Choice | None) -> bool:
+        previous = self.previous_marker
+        if self.previous or self.stalled or not previous or previous.point[1] >= NEAR_SIGN_Y:
+            return False
+        old_x, old_y = previous.point
+        if not marker:
+            return self.last_action == "W" and abs(old_x - 640) <= NEAR_ALIGNMENT
+        x, y = marker.point
+        if marker.label != previous.label or y >= NEAR_SIGN_Y or not self.matches_marker(marker, None):
+            return False
+        if self.last_action in ("A", "D"):
+            shift = x - old_x if self.last_action == "A" else old_x - x
+            return shift > 5 and abs(y - old_y) < SIGN_VERTICAL_TOLERANCE
+        return self.last_action in ("W", "wait") and abs(x - 640) <= NEAR_ALIGNMENT and y < old_y - 5
 
     def select_threshold(self, bands: tuple[Threshold, ...], marker: Choice | None) -> Threshold | None:
         ahead = [band for band in bands if band.in_foreground and band.aligned]
@@ -396,17 +415,17 @@ class DoorApproach:
         if self.previous or (self.expected_x is not None and not marker):
             self.recover_lost_target()
             return
-        if self.last_action == "S" and (marker is None or self.blocked_attempts or marker.point[1] < 155):
+        if self.last_action == "S" and (marker is None or self.blocked_attempts or marker.point[1] < NEAR_SIGN_Y):
             self.change_angle(marker.point[0] - 640 if marker else 0)
         elif marker is None and self.last_action:
             self.scan()
         elif marker is None:
             self.back_away()
-        elif abs(marker.point[0] - 640) > (DISTANT_ALIGNMENT if marker.point[1] >= 155 else 300):
+        elif abs(marker.point[0] - 640) > (DISTANT_ALIGNMENT if marker.point[1] >= NEAR_SIGN_Y else 300):
             self.expected_x = marker.point[0]
             self.turn(marker.point[0] - 640)
-        elif marker.point[1] < 155 and abs(marker.point[0] - 640) > 150:
+        elif marker.point[1] < NEAR_SIGN_Y and abs(marker.point[0] - 640) > NEAR_ALIGNMENT:
             self.walk("D" if marker.point[0] > 640 else "A", 0.2)
         else:
             self.expected_x = marker.point[0]
-            self.walk("W", 0.75 if marker.point[1] < 155 else 0.45)
+            self.walk("W", 0.75 if marker.point[1] < NEAR_SIGN_Y else 0.45)
